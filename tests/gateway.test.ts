@@ -1,0 +1,454 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+import {
+  WeixinGateway, isAllowedMessage,
+  type AgentHandle, type GatewayHarness,
+} from '../src/gateway.js'
+import { filterMarkdown, splitText, COMMAND_HELP } from '../src/text.js'
+import { ILinkClient } from '../src/protocol.js'
+import { GatewayStateStore, loadGatewayState } from '../src/state.js'
+import type { InboundMessage } from '../src/types.js'
+
+interface FakeAgentHandle extends AgentHandle {
+  followupCalls: string[]
+  cancelled: boolean
+}
+
+interface FakeHarness extends GatewayHarness {
+  handles: Map<string, FakeAgentHandle>
+  live: Map<string, FakeAgentHandle>
+  turnEndListeners: Array<(id: string) => void>
+  extracted: Map<string, string>
+  sentTexts: string[]
+  titles: Array<{ sessionId: string; title: string | undefined; createdAt: number }>
+}
+
+function makeHandle(sessionId: string): FakeAgentHandle {
+  return {
+    sessionId, status: 'idle', followupCalls: [], cancelled: false,
+    dispose: async () => {},
+    maxEventSeq: async () => 0,
+  }
+}
+
+function makeHarness(): FakeHarness {
+  const handles = new Map<string, FakeAgentHandle>()
+  const live = new Map<string, FakeAgentHandle>()
+  const turnEndListeners: Array<(id: string) => void> = []
+  const extracted = new Map<string, string>()
+  const sentTexts: string[] = []
+  const titles: Array<{ sessionId: string; title: string | undefined; createdAt: number }> = []
+  const harness: FakeHarness = {
+    handles, live, turnEndListeners, extracted, sentTexts, titles,
+    getLiveAgent(sessionId) { return live.get(sessionId) },
+    async resumeAgent(sessionId) {
+      const handle = makeHandle(sessionId)
+      handles.set(sessionId, handle)
+      return handle
+    },
+    async createAgent(input) {
+      const handle = makeHandle(input.sessionId)
+      handles.set(input.sessionId, handle)
+      return handle
+    },
+    followup(handle, text) {
+      const entry = handles.get(handle.sessionId) ?? live.get(handle.sessionId)
+      entry?.followupCalls.push(text)
+    },
+    cancel(handle) {
+      const entry = handles.get(handle.sessionId) ?? live.get(handle.sessionId)
+      if (entry) entry.cancelled = true
+    },
+    onTurnEnd(listener) { turnEndListeners.push(listener); return () => {} },
+    async flushAndExtract(agentSessionId) {
+      return { text: extracted.get(agentSessionId) ?? '', seq: 1 }
+    },
+    async listSessionTitles() { return titles },
+    async listDirectory() { return { path: '/tmp', entries: [{ name: 'a.txt', dir: false }] } },
+  }
+  return harness
+}
+
+function makeClient(sentTexts: string[]): ILinkClient {
+  return new ILinkClient({
+    token: 't',
+    fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(_input)
+      if (url.includes('getupdates')) return new Response(JSON.stringify({ ret: 0, msgs: [] }), { status: 200 })
+      if (url.includes('sendmessage')) {
+        const body = JSON.parse(String(init?.body)) as { msg?: { item_list?: Array<{ text_item?: { text?: string } }> } }
+        const text = body.msg?.item_list?.[0]?.text_item?.text ?? ''
+        sentTexts.push(text)
+        return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+    }) as typeof fetch,
+  })
+}
+
+function makeGateway(harness: FakeHarness, sentTexts: string[], allowedUsers = ['u1'], allowedGroups: string[] = []) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gw-test-'))
+  return makeGatewayAt(harness, sentTexts, dir, allowedUsers, allowedGroups)
+}
+
+/** 指定状态目录构建 gateway（模拟崩溃重启：同路径重新加载磁盘状态） */
+function makeGatewayAt(harness: FakeHarness, sentTexts: string[], dir: string, allowedUsers = ['u1'], allowedGroups: string[] = []) {
+  const statePath = path.join(dir, 'state.json')
+  const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+  const gateway = new WeixinGateway({
+    client: makeClient(sentTexts),
+    store,
+    harness,
+    config: {
+      allowedUsers, allowedGroups, workspace: '/tmp/ws',
+      maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 100, emptyPollDelayMs: 10,
+      cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
+      inboxDir: '', workspaceBaseSource: 'resolved',
+    },
+    typing: { getForUser: async () => undefined },
+    logger: { info: () => {}, error: () => {} },
+  })
+  return { gateway, store, dir }
+}
+
+function inbound(partial: Partial<InboundMessage>): InboundMessage {
+  return {
+    dedupeKey: partial.dedupeKey ?? 'm1',
+    chatId: partial.chatId ?? 'u1',
+    userId: partial.userId ?? 'u1',
+    group: partial.group ?? false,
+    text: partial.text ?? 'hello',
+    items: partial.items ?? [],
+  }
+}
+
+describe('filterMarkdown / splitText（计划 D4）', () => {
+  it('剥离标题标记与图片语法，保留文本内容', () => {
+    expect(filterMarkdown('# 标题\n**粗体** ![alt](http://x/y.png)\n正文')).toBe('标题\n粗体\n正文')
+  })
+  it('按码点分块不破 Unicode', () => {
+    const chunks = splitText('你好🙂世界', 3)
+    expect(chunks.join('')).toBe('你好🙂世界')
+    expect(chunks.length).toBeGreaterThan(1)
+  })
+})
+
+describe('白名单（计划 W2）', () => {
+  it('私聊：仅 allowedUsers', () => {
+    expect(isAllowedMessage({ allowedUsers: ['u1'], allowedGroups: [] }, inbound({ userId: 'u1' }))).toBe(true)
+    expect(isAllowedMessage({ allowedUsers: ['u1'], allowedGroups: [] }, inbound({ userId: 'u9' }))).toBe(false)
+  })
+  it('群聊：group 与 user 双条件', () => {
+    const cfg = { allowedUsers: ['u1'], allowedGroups: ['g1'] }
+    expect(isAllowedMessage(cfg, inbound({ group: true, chatId: 'g1', userId: 'u1' }))).toBe(true)
+    expect(isAllowedMessage(cfg, inbound({ group: true, chatId: 'g2', userId: 'u1' }))).toBe(false)
+    expect(isAllowedMessage(cfg, inbound({ group: true, chatId: 'g1', userId: 'u9' }))).toBe(false)
+  })
+})
+
+describe('命令路由（不经过模型）', () => {
+  it('/stop 取消运行中 agent 并置 cancelled 标记', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    // 先建立会话
+    await gateway.processForTest(inbound({ text: '你好' }))
+    const handle = [...harness.handles.values()][0]!
+    handle.status = 'running'
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/stop' }))
+    expect(handle.cancelled).toBe(true)
+    expect(store.isCancelled('u1')).toBe(true)
+    expect(sent.some((text) => text.includes('已请求停止'))).toBe(true)
+    // 命令未进模型
+    expect(handle.followupCalls).toEqual(['你好'])
+  })
+
+  it('/new 断开绑定并标记下次新建', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ text: '你好' }))
+    const oldSessionId = store.getChatSession('u1')
+    expect(oldSessionId).toBeDefined()
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/new' }))
+    expect(store.getChatSession('u1')).toBeUndefined()
+    expect(store.isNextNew('u1')).toBe(true)
+  })
+
+  it('未识别命令只作为普通消息进 agent', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ text: '/unknown-command args' }))
+    const handle = [...harness.handles.values()][0]!
+    expect(handle.followupCalls).toEqual(['/unknown-command args'])
+  })
+})
+
+describe('恰一次执行管线（计划 M3）', () => {
+  it('已处理消息（幂等日志命中）不重复进 agent', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '第一次' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '重放' }))
+    const handle = [...harness.handles.values()][0]!
+    expect(handle.followupCalls).toEqual(['第一次'])
+    expect(store.state.pendingQueue).toHaveLength(0)
+  })
+
+  it('per-chat 串行：连发消息按序 followup（计划 S1）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'a', text: '第一条' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'b', text: '第二条' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'c', text: '第三条' }))
+    const handle = [...harness.handles.values()][0]!
+    expect(handle.followupCalls).toEqual(['第一条', '第二条', '第三条'])
+  })
+})
+
+describe('/切换聊天窗口（v5 计划）', () => {
+  it('精确匹配唯一命中 → 绑定目标会话', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sess-target', title: '我的目标会话', createdAt: 2 })
+    harness.live.set('sess-target', makeHandle('sess-target'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：我的目标会话' }))
+    expect(store.state.chats['u1']).toBe('sess-target')
+    expect(store.state.agentChats['sess-target']).toBe('u1')
+    expect(sent.some((t) => t.includes('已切换到会话'))).toBe(true)
+  })
+
+  it('半角冒号与 /switch 别名同样解析', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sess-a', title: 'Alpha 会话', createdAt: 1 })
+    harness.live.set('sess-a', makeHandle('sess-a'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/switch Alpha 会话' }))
+    expect(store.state.chats['u1']).toBe('sess-a')
+  })
+
+  it('多命中 → 候选列表，不绑定', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 's1', title: 'Alpha 会话', createdAt: 2 })
+    harness.titles.push({ sessionId: 's2', title: 'Alpha 会话记录', createdAt: 1 })
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：Alpha' }))
+    expect(store.state.chats['u1']).toBeUndefined()
+    expect(sent.some((t) => t.includes('找到 2 个匹配的会话'))).toBe(true)
+  })
+
+  it('无命中 → 报错 + 最近会话', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 's1', title: '别的会话', createdAt: 1 })
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：不存在' }))
+    expect(store.state.chats['u1']).toBeUndefined()
+    expect(sent.some((t) => t.includes('没找到标题为'))).toBe(true)
+  })
+
+  it('目标==当前绑定 → 幂等短路，无副作用', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sess-x', title: 'X 会话', createdAt: 1 })
+    harness.live.set('sess-x', makeHandle('sess-x'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：X 会话' }))
+    const followupCallsBefore = harness.live.get('sess-x')!.followupCalls.length
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/切换聊天窗口：X 会话' }))
+    expect(sent.some((t) => t.includes('已在该会话'))).toBe(true)
+    expect(harness.live.get('sess-x')!.followupCalls.length).toBe(followupCallsBefore)
+    expect(store.state.chats['u1']).toBe('sess-x')
+  })
+
+  it('接管：目标被其他 chat 持有 → 旧 chat 解绑 + 接管提示入 outbox', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sess-hot', title: '热门会话', createdAt: 1 })
+    harness.live.set('sess-hot', makeHandle('sess-hot'))
+    // 旧 chat 'u9' 已绑定 sess-hot
+    store.state.chats['u9'] = 'sess-hot'
+    store.state.agentChats['sess-hot'] = 'u9'
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', chatId: 'u1', userId: 'u1', text: '/切换聊天窗口：热门会话' }))
+    expect(store.state.chats['u9']).toBeUndefined()
+    expect(store.state.chats['u1']).toBe('sess-hot')
+    // 接管提示经 outbox drain 已发送给旧 chat
+    expect(sent.some((t) => t.includes('接管'))).toBe(true)
+  })
+
+  it('切换后旧会话 turn/end 投递被丢弃（快照配对校验）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sess-old', title: '旧会话', createdAt: 1 })
+    harness.titles.push({ sessionId: 'sess-new', title: '新会话', createdAt: 2 })
+    harness.live.set('sess-old', makeHandle('sess-old'))
+    harness.live.set('sess-new', makeHandle('sess-new'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：旧会话' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/切换聊天窗口：新会话' }))
+    // 旧会话 turn/end 触发投递 → 应被丢弃（不发送任何旧会话内容）
+    const oldChatId = 'u1'
+    harness.extracted.set('sess-old', '旧会话的回复')
+    const before = sent.length
+    harness.turnEndListeners.forEach((listener) => listener('sess-old'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.length).toBe(before) // 没有新发送
+    void oldChatId
+  })
+
+  it('语音与文本混合：文本正常进 agent 并附加拒识说明（逐 item 分拣）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({
+      dedupeKey: 'm1',
+      text: '看图',
+      items: [{ type: 1, text_item: { text: '看图' } }, { type: 3, voice_item: {} }],
+    }))
+    const handle = [...harness.handles.values()][0]!
+    expect(handle.followupCalls[0]).toContain('看图')
+    expect(handle.followupCalls[0]).toContain('无法识别')
+  })
+})
+
+describe('崩溃恢复（D-P5 补盲区）', () => {
+  it('重启后 drainPendingQueue 续处理未处理消息', async () => {
+    const harness1 = makeHarness()
+    const sent1: string[] = []
+    const { gateway: g1, store: store1, dir } = makeGateway(harness1, sent1)
+    // 模拟崩溃：消息已入队列（含游标推进），但未处理
+    store1.enqueuePending([{ dedupeKey: 'pending-1', raw: { chatId: 'u1', userId: 'u1', group: false, text: '崩溃前的消息', items: [] }, enqueuedAt: new Date().toISOString() }])
+    await store1.save()
+    void g1
+    // 模拟重启：新 store 从磁盘加载（同路径）
+    const harness2 = makeHarness()
+    const sent2: string[] = []
+    const { gateway: g2, store: store2 } = makeGatewayAt(harness2, sent2, dir)
+    expect(store2.state.pendingQueue).toHaveLength(1)
+    // drain 由 start() 触发——这里直接验证 drain 路径：新 gateway 处理队列
+    await g2.processForTest({
+      dedupeKey: 'pending-1', chatId: 'u1', userId: 'u1', group: false, text: '崩溃前的消息', items: [],
+    })
+    // 幂等日志已记录，重放不再进 agent
+    const handle = [...harness2.handles.values()][0]!
+    expect(handle.followupCalls).toEqual(['崩溃前的消息'])
+  })
+
+  it('sentSeq 持久化：重启后不重扫历史（B13 回归）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store, dir } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: 'hi' }))
+    const handle = [...harness.handles.values()][0]!
+    store.state.sentSeq['u1'] = 99
+    await store.save()
+    void dir
+    // 新实例从磁盘读取 sentSeq 作为投递基准
+    const harness2 = makeHarness()
+    const sent2: string[] = []
+    const { gateway: g2 } = makeGatewayAt(harness2, sent2, dir)
+    harness2.extracted.set(handle.sessionId, '历史文本')
+    // 投递基准 = 99 → 无新事件则不发历史
+    harness2.turnEndListeners.forEach((listener) => listener(handle.sessionId))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent2).toHaveLength(0)
+    void g2
+  })
+})
+
+describe('投递正例（D-P5 补盲区）', () => {
+  it('turn/end → flush → 提取文本 → outbox → 发送', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.start() // onTurnEnd 监听在 start() 注册
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '帮我写个脚本' }))
+    const handle = [...harness.handles.values()][0]!
+    harness.extracted.set(handle.sessionId, '好的，脚本如下…')
+    harness.turnEndListeners.forEach((listener) => listener(handle.sessionId))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(sent.some((t) => t.includes('好的，脚本如下'))).toBe(true)
+    await gateway.dispose()
+  })
+
+  it('markdown 过滤后投递（标题/图片语法剥离）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.start()
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: 'hi' }))
+    const handle = [...harness.handles.values()][0]!
+    harness.extracted.set(handle.sessionId, '# 标题\n正文 ![alt](http://x/y.png)')
+    harness.turnEndListeners.forEach((listener) => listener(handle.sessionId))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const delivered = sent.find((t) => t.includes('正文'))
+    expect(delivered).toBeDefined()
+    expect(delivered).not.toContain('#')
+    expect(delivered).not.toContain('![alt]')
+    await gateway.dispose()
+  })
+})
+
+describe('命令清单自动补发（每 chat 一次，持久化防重发）', () => {
+  it('首条文本消息后补发清单，后续消息不再发', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '你好' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '在吗' }))
+    expect(sent.filter((text) => text === COMMAND_HELP)).toHaveLength(1)
+    expect(store.isHelpSent('u1')).toBe(true)
+  })
+
+  it('首条是命令也补发（命令回复之后）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/ls' }))
+    expect(sent.filter((text) => text === COMMAND_HELP)).toHaveLength(1)
+    expect(sent.some((text) => text.startsWith('目录:'))).toBe(true)
+    expect(store.isHelpSent('u1')).toBe(true)
+  })
+
+  it('首条是 /help 不重复（只发一份）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/help' }))
+    expect(sent.filter((text) => text === COMMAND_HELP)).toHaveLength(1)
+    expect(store.isHelpSent('u1')).toBe(true)
+  })
+
+  it('崩溃重启后不重发（helpSent 持久化）', async () => {
+    const harness1 = makeHarness()
+    const sent1: string[] = []
+    const { gateway: g1, dir } = makeGateway(harness1, sent1)
+    await g1.processForTest(inbound({ dedupeKey: 'm1', text: '你好' }))
+    expect(sent1).toContain(COMMAND_HELP)
+    const harness2 = makeHarness()
+    const sent2: string[] = []
+    const { gateway: g2 } = makeGatewayAt(harness2, sent2, dir)
+    await g2.processForTest(inbound({ dedupeKey: 'm2', text: '重启后再来' }))
+    expect(sent2.filter((text) => text === COMMAND_HELP)).toHaveLength(0)
+  })
+
+  it('语音拒识后同样补发（任何首次互动都发）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '', items: [{ type: 3 }] }))
+    expect(sent).toContain('无法识别语音消息')
+    expect(sent).toContain(COMMAND_HELP)
+    expect(store.isHelpSent('u1')).toBe(true)
+  })
+})

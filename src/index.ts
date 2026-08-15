@@ -1,0 +1,299 @@
+/**
+ * dsh 微信远程控制插件行（计划 D1 落地）。
+ * inject 硬依赖：agents / agentDefaultModel / webServer（P0 实测全部存在）。
+ * 凭证：登录 token 存 dsh credentials 服务（单值 ref）；环境变量可覆盖。
+ */
+import { homedir } from 'node:os'
+import path from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { renameSync } from 'node:fs'
+
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-llm'
+
+import { WeixinGateway, type AgentHandle } from './gateway.js'
+import { createGatewayHarness } from './harness.js'
+import { createLoginRoute } from './web-route.js'
+import { GatewayStateStore, loadGatewayState } from './state.js'
+import { validateInboxDir } from './media.js'
+import type { GatewayState } from './types.js'
+import { ILinkClient } from './protocol.js'
+import { DEFAULT_API_BASE } from './types.js'
+
+export const name = 'mobile-remote-weixin'
+export const inject = ['agents', 'agentDefaultModel', 'webServer', 'sessionQuery'] as const
+
+export interface Config {
+  tokenEnv: string
+  apiBase: string
+  cdnBase: string
+  allowedUsers: string[]
+  allowedGroups: string[]
+  workspace: string
+  maxMessageChars: number
+  maxMediaBytes: number
+  permissionMode: string
+  replyProgressMessages: boolean
+  retryDelayMs: number
+  emptyPollDelayMs: number
+  statePath: string
+  /** P1：入站媒体收件根目录（'' 用默认 <workspace>/.wechat-inbox；越界自动回退默认并警告） */
+  inboxDir: string
+}
+
+export const Config: z<Config> = z.object({
+  tokenEnv: z.string().default('WEIXIN_BOT_TOKEN'),
+  apiBase: z.string().default(DEFAULT_API_BASE),
+  cdnBase: z.string().default('https://novac2c.cdn.weixin.qq.com/c2c'),
+  allowedUsers: z.array(String).default([]),
+  allowedGroups: z.array(String).default([]),
+  workspace: z.string().default(''),
+  maxMessageChars: z.number().min(100).max(10_000).default(3_500),
+  maxMediaBytes: z.number().min(1_024).max(512 * 1024 * 1024).default(100 * 1024 * 1024),
+  permissionMode: z.string().default('full'),
+  replyProgressMessages: z.boolean().default(false),
+  retryDelayMs: z.number().min(100).default(5_000),
+  emptyPollDelayMs: z.number().min(10).default(250),
+  statePath: z.string().default(''),
+  inboxDir: z.string().default(''),
+})
+
+interface StoredCredential {
+  token: string
+  accountId: string
+  apiBase: string
+  userId?: string
+  savedAt: string
+}
+
+interface CredentialService {
+  resolve(ref: string): Promise<{ value: string } | undefined>
+  set(ref: string, value: string): Promise<void>
+  unset(ref: string): Promise<void>
+}
+
+interface WorkspaceRegistryLike {
+  resolveByPath(path: string): Promise<{ path?: string } | undefined>
+  list(): Array<{ path?: string; title?: string }>
+}
+
+/**
+ * 解析微信新会话的默认工作区（用户需求：自动选 dsh 当前工作区）。
+ * 优先级（红队 C#8a）：WEIXIN_DSH_WORKSPACE 环境变量 > config.workspace（显式配置）
+ *        > workspaceRegistry 首个工作区（dsh UI 当前列表第一）> 进程 cwd。
+ * @returns workspace 与校验基准来源（P1 R14：健康面板上报 workspaceBaseSource）
+ */
+async function resolveWorkspace(config: Config, registry: WorkspaceRegistryLike | undefined): Promise<{ workspace: string; source: 'registry' | 'resolved' | 'fs' }> {
+  // 优先级（红队 C#8a）：环境变量 > 显式配置 > registry 首个工作区 > 进程 cwd
+  const envWorkspace = process.env.WEIXIN_DSH_WORKSPACE?.trim()
+  if (envWorkspace) {
+    if (registry !== undefined) {
+      try {
+        const resolved = await registry.resolveByPath(envWorkspace)
+        if (resolved?.path) return { workspace: resolved.path, source: 'registry' }
+      } catch { /* 降级 */ }
+    }
+    return { workspace: envWorkspace, source: 'resolved' }
+  }
+  const configured = config.workspace?.trim()
+  if (configured) return { workspace: configured, source: 'resolved' }
+  if (registry !== undefined) {
+    try {
+      const first = registry.list()[0]
+      if (first?.path) return { workspace: first.path, source: 'registry' }
+    } catch { /* 降级 */ }
+  }
+  return { workspace: process.cwd(), source: 'fs' }
+}
+
+function defaultStateDir(): string {
+  const home = process.env.DSH_HOME ?? path.join(homedir(), '.dsh')
+  return path.join(home, 'mobile-remote-weixin')
+}
+
+/**
+ * 凭据自管回退文件（与 credentials 服务双写，防条目丢失后网关静默失效）：
+ * credentials 服务条目缺失时从这里恢复，保证 dsh web 重启后扫码结果仍可用。
+ */
+export async function readCredentialFallback(filePath: string): Promise<StoredCredential | undefined> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === 'object' && parsed !== null && typeof (parsed as Record<string, unknown>).token === 'string') {
+      return parsed as StoredCredential
+    }
+    return undefined
+  } catch {
+    return undefined // 不存在/损坏：静默降级（首次登录前属正常状态）
+  }
+}
+
+/** 原子写入（tmp + rename）且 0600，与 state.ts 同款持久化纪律 */
+export async function writeCredentialFallback(filePath: string, value: string): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.tmp-${process.pid}`
+  await writeFile(tmp, value, { mode: 0o600 })
+  await rename(tmp, filePath)
+}
+
+export async function apply(ctx: Context, config: Config): Promise<void> {
+  const credentials = ctx.get('credentials') as CredentialService | undefined
+  const sessions = ctx.get('sessions') as { flush(session: unknown): Promise<boolean> } | undefined
+  const workspaceRegistry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  const agentDefaultModel = ctx.agentDefaultModel
+  const agents = ctx.agents
+  const webServer = ctx.webServer
+
+  if (sessions === undefined) {
+    ctx.logger?.error?.('[mobile-remote-weixin] sessions 服务缺失')
+    return
+  }
+
+  const statePath = config.statePath || path.join(defaultStateDir(), 'gateway-state.json')
+  const credentialFallbackPath = path.join(defaultStateDir(), 'credential.json')
+  const credentialRef = 'MOBILE_REMOTE_WEIXIN_ACCOUNT' // C3：POSIX shell 标识符（冒号/连字符会被凭据服务拒绝）
+
+  let gateway: WeixinGateway | undefined
+  let activeCredential: StoredCredential | undefined
+
+  const startGateway = async (): Promise<void> => {
+    if (gateway !== undefined) return
+    const environmentToken = process.env[config.tokenEnv]?.trim()
+    let credential = activeCredential
+    if (credential === undefined && credentials !== undefined) {
+      const stored = await credentials.resolve(credentialRef).catch(() => undefined)
+      if (stored !== undefined) {
+        try { credential = JSON.parse(stored.value) as StoredCredential } catch { credential = undefined }
+      }
+    }
+    // 冗余恢复：凭据服务条目丢失时回退自管文件（防重启后网关静默失效——实测事故）
+    if (credential === undefined) {
+      credential = await readCredentialFallback(credentialFallbackPath)
+    }
+    const token = environmentToken || credential?.token
+    if (token === undefined || token === '') {
+      ctx.logger?.error?.('[mobile-remote-weixin] 未配置凭据，网关未启动——请在本机浏览器打开 /mobile-remote-weixin/login 重新扫码登录')
+      return
+    }
+    const allowedUsers = config.allowedUsers.length > 0
+      ? config.allowedUsers
+      : credential?.userId === undefined || credential.userId === ''
+        ? []
+        : [credential.userId]
+    if (allowedUsers.length === 0) {
+      ctx.logger?.warn?.('[mobile-remote-weixin] 白名单为空，网关不启动（防止任何人使用 bot）')
+      return
+    }
+    activeCredential = credential
+
+    const client = new ILinkClient({
+      token,
+      accountId: credential?.accountId,
+      apiBase: credential?.apiBase || config.apiBase,
+      cdnBase: config.cdnBase,
+    })
+    // D-P0-2：状态损坏不杀插件——备份原文件后以空状态重建（绝不静默失效）
+    let initialState: GatewayState
+    try {
+      initialState = loadGatewayState(statePath)
+    } catch (error) {
+      ctx.logger?.error?.(`[mobile-remote-weixin] 状态文件损坏，已备份并重建: ${String(error)}`)
+      try {
+        renameSync(statePath, `${statePath}.corrupt-${Date.now()}`)
+      } catch { /* 备份失败也不阻断 */ }
+      initialState = loadGatewayState(statePath)
+    }
+    const store = new GatewayStateStore(statePath, initialState)
+    const harness = createGatewayHarness({
+      ctx, agents, sessions, agentDefaultModel, sessionQuery: ctx.sessionQuery,
+      fs: ctx.get('fs') as Parameters<typeof createGatewayHarness>[0]['fs'],
+      toSessionId: (value: string) => value as unknown as SessionId,
+    })
+    const { workspace, source: workspaceBaseSource } = await resolveWorkspace(config, workspaceRegistry)
+    // P1 R14：inboxDir 校验（基准链定死：realpath(workspace) 为唯一基准；越界回退默认并警告）
+    const inbox = await validateInboxDir(config.inboxDir, workspace, path.join(workspace, '.wechat-inbox'))
+    if (inbox.warning !== undefined) ctx.logger?.warn?.(`[mobile-remote-weixin] ${inbox.warning}`)
+    ctx.logger?.info?.(`[mobile-remote-weixin] 微信新会话默认工作区: ${workspace}（基准来源: ${workspaceBaseSource}；收件目录: ${inbox.dir}）`)
+    gateway = new WeixinGateway({
+      client, store, harness,
+      config: {
+        allowedUsers, allowedGroups: config.allowedGroups, workspace,
+        maxMessageChars: config.maxMessageChars,
+        permissionMode: config.permissionMode === 'strict' ? 'strict' : 'full',
+        retryDelayMs: config.retryDelayMs, emptyPollDelayMs: config.emptyPollDelayMs,
+        cdnBase: config.cdnBase, maxMediaBytes: config.maxMediaBytes,
+        inboxDir: inbox.dir, workspaceBaseSource,
+      },
+      typing: {
+        getForUser: async (userId: string, contextToken?: string) => {
+          void contextToken
+          try { return await client.getTypingTicket(userId) } catch { return undefined }
+        },
+      },
+      logger: {
+        info: (message) => ctx.logger?.info?.(`[mobile-remote-weixin] ${message}`),
+        error: (message) => ctx.logger?.error?.(`[mobile-remote-weixin] ${message}`),
+      },
+    })
+    try {
+      await gateway.start()
+      ctx.logger?.info?.('[mobile-remote-weixin] 网关已启动')
+    } catch (error) {
+      // 启动失败：置回 undefined 让后续扫码/重载可重试；否则网关永远半死不活（静默失效事故同款模式）
+      ctx.logger?.error?.(`[mobile-remote-weixin] 网关启动失败: ${String(error)}`)
+      await gateway.dispose().catch(() => undefined)
+      gateway = undefined
+    }
+  }
+
+  const saveCredential = async (input: { token: string; accountId: string; apiBase: string; userId: string }): Promise<void> => {
+    const stored: StoredCredential = {
+      token: input.token, accountId: input.accountId,
+      apiBase: input.apiBase || config.apiBase,
+      ...(input.userId ? { userId: input.userId } : {}),
+      savedAt: new Date().toISOString(),
+    }
+    activeCredential = stored
+    if (credentials !== undefined) {
+      await credentials.set(credentialRef, JSON.stringify(stored)).catch((error) => {
+        ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据到凭据服务失败: ${String(error)}`)
+      })
+    }
+    // 冗余双写：自管回退文件独立于凭据服务，任一丢失都可恢复（重启不丢扫码结果）
+    try {
+      await writeCredentialFallback(credentialFallbackPath, JSON.stringify(stored, null, 2))
+    } catch (error) {
+      ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据回退文件失败: ${String(error)}`)
+    }
+  }
+
+  // 登录路由（loopback-only）
+  const loginRoute = createLoginRoute({
+    apiBase: config.apiBase,
+    tokenEnv: config.tokenEnv,
+    onCredential: () => startGateway(),
+    saveCredential,
+  })
+  const disposeLoginRoute = webServer.register(loginRoute)
+
+  try {
+    await startGateway()
+  } catch (error) {
+    // 红队 C：网关启动异常不冒泡杀插件（登录路由已挂，后续扫码可重试）
+    ctx.logger?.error?.(`[mobile-remote-weixin] 网关启动异常: ${String(error)}`)
+  }
+  if (gateway === undefined) {
+    ctx.logger?.info?.('[mobile-remote-weixin] 请在本机浏览器打开 /mobile-remote-weixin/login 完成微信扫码登录')
+  }
+
+  ctx.effect(() => async () => {
+    disposeLoginRoute()
+    loginRoute.dispose() // 停掉登录后台轮询循环
+    await gateway?.dispose() // 红队 C#10：等待 notifyStop 送达，防热重载残留在线状态
+  }, 'mobile-remote-weixin: lifecycle')
+}

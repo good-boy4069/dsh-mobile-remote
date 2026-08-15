@@ -1,0 +1,14 @@
+- insert:
+    - id: mobile-remote-weixin
+      name: '@dsh-mobile-remote/dsh-mobile-remote'
+      config:
+        tokenEnv: !!js process.env.WEIXIN_BOT_TOKEN
+        apiBase: !!js process.env.WEIXIN_BOT_API_BASE
+        cdnBase: !!js process.env.WEIXIN_CDN_BASE
+        workspace: !!js process.env.WEIXIN_DSH_WORKSPACE
+        allowedUsers: !!js (process.env.WEIXIN_ALLOWED_USERS ?? '').split(',').map(v => v.trim()).filter(Boolean)
+        allowedGroups: !!js (process.env.WEIXIN_ALLOWED_GROUPS ?? '').split(',').map(v => v.trim()).filter(Boolean)
+        permissionMode: !!js process.env.WEIXIN_PERMISSION_MODE || 'full'
+        replyProgressMessages: !!js (process.env.WEIXIN_REPLY_PROGRESS === '1')
+        maxMessageChars: !!js Number(process.env.WEIXIN_MAX_MESSAGE_CHARS) || undefined
+        maxMediaBytes: !!js Number(process.env.WEIXIN_MAX_MEDIA_BYTES) || undefined

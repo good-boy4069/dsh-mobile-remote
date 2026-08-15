@@ -1,0 +1,31 @@
+/**
+ * 微信网关装配（编排模块，防屎山拆分后仅剩装配与生命周期）：
+ *   - 组件装配：Delivery（投递）/ ChatBindings（会话绑定）/ CommandRouter（命令）/ Pipeline（恰一次管线）
+ *   - 启动恢复：contextTokens → 反向映射 → 待处理队列 → outbox → 后台轮询
+ *   - 收尾：abort → notifyStop → 管线 flush → turn/end 注销 → 落盘 → 绑定释放
+ *   - typing ticket 缓存（唯一残留的客户端交互杂务，TYPING_TICKET_MAX_TTL_MS 内随机刷新）
+ */
+import type { ILinkClient } from './protocol.js';
+import { GatewayStateStore } from './state.js';
+import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider } from './contracts.js';
+import type { InboundMessage } from './types.js';
+export type { AgentHandle, GatewayConfig, GatewayHarness, GatewayLogger } from './contracts.js';
+export { isAllowedMessage } from './contracts.js';
+export declare class WeixinGateway {
+    #private;
+    constructor(input: {
+        client: ILinkClient;
+        store: GatewayStateStore;
+        config: GatewayConfig;
+        harness: GatewayHarness;
+        typing: TypingTicketProvider;
+        logger: GatewayLogger;
+        /** P1：媒体下载测试注入（默认走全局 fetch） */
+        mediaFetchImpl?: typeof globalThis.fetch;
+    });
+    get aborted(): boolean;
+    start(): Promise<void>;
+    dispose(): Promise<void>;
+    /** @internal 测试入口：直接处理一条消息（跳过轮询层） */
+    processForTest(message: InboundMessage): Promise<void>;
+}
