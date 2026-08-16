@@ -12,3 +12,8 @@
         replyProgressMessages: !!js (process.env.WEIXIN_REPLY_PROGRESS === '1')
         maxMessageChars: !!js Number(process.env.WEIXIN_MAX_MESSAGE_CHARS) || undefined
         maxMediaBytes: !!js Number(process.env.WEIXIN_MAX_MEDIA_BYTES) || undefined
+        inboxDir: !!js process.env.WEIXIN_INBOX_DIR
+        enableWeixinSendTool: !!js (process.env.WEIXIN_ENABLE_SEND_TOOL === undefined ? true : process.env.WEIXIN_ENABLE_SEND_TOOL === '1')
+        notifyChatId: !!js process.env.WEIXIN_NOTIFY_CHAT_ID
+        notifyOnTurnEnd: !!js (process.env.WEIXIN_NOTIFY_ON_TURN_END === '1')
+        logDir: !!js process.env.WEIXIN_LOG_DIR
