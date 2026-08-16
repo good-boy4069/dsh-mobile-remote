@@ -48,7 +48,7 @@ export class Delivery {
    * - 文本入 outbox 与进度推进同一次 save 原子落盘（B7/B13）
    */
   async deliver(chatId: string, agentSessionId?: string): Promise<void> {
-    const { store, harness, config, log, signal } = this.deps
+    const { store, harness, config, log } = this.deps
     // W3/W29：以持久化 state.chats 为判据，快照配对校验——切走即丢弃
     if (agentSessionId !== undefined && store.state.chats[chatId] !== agentSessionId) return
     if (store.isCancelled(chatId)) {

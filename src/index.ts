@@ -16,7 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-llm'
 
-import { WeixinGateway, type AgentHandle } from './gateway.js'
+import { WeixinGateway } from './gateway.js'
 import { createGatewayHarness } from './harness.js'
 import { createLoginRoute } from './web-route.js'
 import { GatewayStateStore, loadGatewayState, selfHealBindings } from './state.js'

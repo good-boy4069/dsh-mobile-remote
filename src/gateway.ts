@@ -10,7 +10,6 @@ import { GatewayStateStore } from './state.js'
 import type {
   GatewayConfig, GatewayHarness, GatewayHealth, GatewayLogger, PipelineActivity, TypingTicketProvider, WeixinToolTarget,
 } from './contracts.js'
-import type { AgentHandle } from './contracts.js'
 import { Delivery } from './delivery.js'
 import { ChatBindings } from './binding.js'
 import { CommandRouter } from './command-router.js'

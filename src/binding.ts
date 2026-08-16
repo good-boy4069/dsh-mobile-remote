@@ -131,8 +131,7 @@ export class ChatBindings {
    * 返回结构化结果；发送与 typing 由调用方（command-router）负责。
    */
   async switchByTitle(chatId: string, title: string): Promise<SwitchChatResult> {
-    const { store, harness } = this.deps
-    const currentSessionId = store.state.chats[chatId]
+    const { harness } = this.deps
     // W17：标题服务降级
     let sessions: Array<{ sessionId: string; title: string | undefined; createdAt: number }>
     try {

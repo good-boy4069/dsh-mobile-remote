@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { waitUntil } from './helpers.js'
+
 import { Pipeline } from '../src/pipeline.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
 import type { ILinkClient } from '../src/protocol.js'
@@ -136,14 +138,6 @@ function makePipeline(options: {
     ...(options.onActivity === undefined ? {} : { onActivity: options.onActivity }),
   })
   return { pipeline, store, ac, followups, sent, media, pollTimes, dir }
-}
-
-async function waitUntil(cond: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now()
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error('waitUntil 超时')
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
 }
 
 describe('媒体消息恰一次（幂等短路修复）', () => {

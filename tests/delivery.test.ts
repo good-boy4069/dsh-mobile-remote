@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { waitUntil } from './helpers.js'
+
 import { Delivery, NOTIFY_MAX_RETRIES } from '../src/delivery.js'
 import { ILinkError, type ILinkClient } from '../src/protocol.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
@@ -49,14 +51,6 @@ function makeDelivery(options: { client?: FakeClient; retryDelayMs?: number } = 
     setSentThroughSeq: () => {},
   })
   return { delivery, store, ac, clientState, dir }
-}
-
-async function waitUntil(cond: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now()
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error('waitUntil 超时')
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
 }
 
 describe('push 通知直发（重试上限 3）', () => {

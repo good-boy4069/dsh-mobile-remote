@@ -1,19 +1,20 @@
 /**
  * 媒体底座（P1）：入站下载落盘 + 出站上传发送 + 唯一路径校验。
- * 依赖纪律（计划铁律）：只依赖 node:* / types.ts 类型 / protocol 纯函数与类型，
+ * 依赖纪律（计划铁律）：只依赖 node:* / types.ts 类型 / protocol 纯函数与类型 / semaphore.ts（中立信号量），
  * 绝不 import gateway/contracts（防环）。IlinkClient 仅 type-only 引用，实例由装配层注入。
  *
  * 协议事实依据：docs/protocol-notes.md（对照官方 SDK v2.4.6：pic-decrypt.js / upload.js /
  * cdn-upload.js / send-media.js / send.js）。
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
   ILinkClient, buildCdnDownloadUrl, decryptAesEcb, encryptAesEcb, parseAesKey,
 } from './protocol.js'
+import { Semaphore } from './semaphore.js'
 import { UploadMediaType, WireItemType, type CDNMedia, type WireItem } from './types.js'
 
 /** 单文件下载超时（超时按失败标注，不重试） */
@@ -69,29 +70,7 @@ export function mediaKindOf(fileName: string): 'image' | 'video' | 'file' {
   return 'file'
 }
 
-// ── 下载信号量（R7：acquire 后 try/finally 恒释放，含超时/abort/异常） ──
-
-export class DownloadLimiter {
-  #active = 0
-  readonly #waiters: Array<() => void> = []
-
-  constructor(readonly limit: number = DOWNLOAD_CONCURRENCY) {}
-
-  async acquire(): Promise<() => void> {
-    if (this.#active < this.limit) {
-      this.#active += 1
-      return () => this.#release()
-    }
-    await new Promise<void>((resolve) => this.#waiters.push(resolve))
-    this.#active += 1
-    return () => this.#release()
-  }
-
-  #release(): void {
-    this.#active -= 1
-    this.#waiters.shift()?.()
-  }
-}
+// ── 下载信号量（R7：acquire 后 try/finally 恒释放，含超时/abort/异常；唯一实现 semaphore.Semaphore） ──
 
 // ── 入站下载 ──
 
@@ -216,7 +195,7 @@ export interface InboundMediaDeps {
   fetchImpl?: typeof globalThis.fetch
   signal: AbortSignal
   log: { info(message: string): void; error(message: string): void }
-  limiter: DownloadLimiter
+  limiter: Semaphore
 }
 
 export interface InboundMediaFailure { name: string; reason: string }
@@ -414,7 +393,7 @@ export interface SendFileResult {
 
 export class MediaService {
   readonly #options: MediaServiceOptions
-  readonly #limiter = new DownloadLimiter()
+  readonly #limiter = new Semaphore(DOWNLOAD_CONCURRENCY)
 
   constructor(options: MediaServiceOptions) { this.#options = options }
 

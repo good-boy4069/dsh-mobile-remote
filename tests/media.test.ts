@@ -5,14 +5,17 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { waitUntil } from './helpers.js'
+
 import {
   ILinkClient, buildCdnDownloadUrl, buildCdnUploadUrl, decryptAesEcb, encryptAesEcb, parseAesKey,
 } from '../src/protocol.js'
 import {
-  DownloadLimiter, MediaService, dateDirName, downloadMedia, mediaKindOf, processInboundMedia,
+  MediaService, dateDirName, downloadMedia, mediaKindOf, processInboundMedia,
   resolveSendablePath, sanitizeFileName, stableInboundFileName, validateInboxDir,
   type DownloadMediaOptions,
 } from '../src/media.js'
+import { Semaphore } from '../src/semaphore.js'
 import { WireItemType, type WireItem } from '../src/types.js'
 
 const CDN = 'https://novac2c.cdn.weixin.qq.com/c2c'
@@ -67,14 +70,6 @@ function hangingFetch(): typeof fetch {
     if (init?.signal?.aborted) { reject(new Error('aborted')); return }
     init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
   })) as typeof fetch
-}
-
-async function waitUntil(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const start = Date.now()
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error('waitUntil 超时')
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
 }
 
 describe('AES-128-ECB 与 aes_key 两态（协议组 1）', () => {
@@ -200,7 +195,7 @@ describe('文件名消毒与稳定命名（协议组 1）', () => {
 })
 
 describe('入站落盘（tmp+rename 原子、并发无半成品）', () => {
-  function depsFor(ws: string, fetchImpl: typeof fetch, signal = new AbortController().signal, limiter = new DownloadLimiter(3)) {
+  function depsFor(ws: string, fetchImpl: typeof fetch, signal = new AbortController().signal, limiter = new Semaphore(3)) {
     return {
       cdnBase: CDN, workspace: ws, inboxDir: '', maxMediaBytes: 1024 * 1024,
       fetchImpl, signal, log: { info: () => {}, error: () => {} }, limiter,
@@ -258,7 +253,7 @@ describe('入站落盘（tmp+rename 原子、并发无半成品）', () => {
   })
 
   it('下载信号量：槽位 finally 恒释放（超时/abort 后立即可再 acquire）', async () => {
-    const limiter = new DownloadLimiter(1)
+    const limiter = new Semaphore(1)
     const { item } = imageItem(Buffer.from('x'))
     const release = await limiter.acquire()
     const attempt = downloadMedia(item, dlOptions(hangingFetch(), { timeoutMs: 40 })).finally(() => release())
@@ -272,7 +267,7 @@ describe('入站落盘（tmp+rename 原子、并发无半成品）', () => {
     const ws = mkdtempSync(path.join(tmpdir(), 'media-ws-'))
     const { item } = imageItem(Buffer.from('x'))
     const ac = new AbortController()
-    const limiter = new DownloadLimiter(1)
+    const limiter = new Semaphore(1)
     const promise = processInboundMedia([item], 'm1', depsFor(ws, hangingFetch(), ac.signal, limiter))
     await waitUntil(() => true) // 让 acquire 先发生（微任务）
     ac.abort()

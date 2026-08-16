@@ -169,12 +169,6 @@ export interface MediaHandle {
     processInbound(items: InboundMessage['items'], dedupeKey: string): Promise<InboundMediaResult>;
     sendFile(chatId: string, filePath: string, caption?: string): Promise<SendFileResult>;
 }
-/** 通用信号量（P1：全局处理限额器(8) 与下载信号量(3) 共用语义；finally 恒释放由调用方保证） */
-export declare class Semaphore {
-    #private;
-    readonly limit: number;
-    constructor(limit: number);
-    acquire(): Promise<() => void>;
-}
+export { Semaphore } from './semaphore.js';
 /** 统一 sleep（abort 安全） */
 export declare function sleep(ms: number, signal: AbortSignal): Promise<void>;

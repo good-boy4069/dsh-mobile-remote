@@ -10,8 +10,8 @@
  */
 import { randomUUID } from 'node:crypto'
 
-import { ILinkClient, ILinkError } from './protocol.js'
-import type { QRStatus, QRStatusResponse } from './types.js'
+import { ILinkClient } from './protocol.js'
+import type { QRStatusResponse } from './types.js'
 
 export const LOGIN_TOTAL_TIMEOUT_MS = 8 * 60_000
 export const MAX_QR_REFRESH_COUNT = 3

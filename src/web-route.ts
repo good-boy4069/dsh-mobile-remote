@@ -65,9 +65,6 @@ async function jsonBody(request: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>
 }
 
-const escapeHtml = (value: string): string =>
-  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
 /**
  * 把值安全嵌入 <script> 的 JS 字面量。
  * JSON.stringify 天然转义引号；额外把 `<` 转义为 \u003c 防 `</script>` 提前闭合。

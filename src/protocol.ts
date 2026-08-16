@@ -7,7 +7,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import {
   CHANNEL_VERSION, CLIENT_VERSION, DEFAULT_API_BASE, DEFAULT_BOT_TYPE, ILINK_APP_ID,
   MessageState, MessageType, WireItemType,
-  type GetConfigResp, type InboundMessage, type ILinkMessage, type NotifyResp,
+  type GetConfigResp, type InboundMessage, type NotifyResp,
   type QRCodeResponse, type QRStatusResponse, type SendMessageResp, type UpdatesResponse,
   type UploadUrlResp, type WireItem,
 } from './types.js'
@@ -366,7 +366,7 @@ export class ILinkClient {
           headers: { 'content-type': 'application/octet-stream' },
           body: new Uint8Array(input.ciphertext),
           signal: requestSignal,
-            })
+        })
         if (response.status >= 400 && response.status < 500) {
           const message = response.headers.get('x-error-message') ?? `HTTP ${response.status}`
           throw new ILinkError(`CDN 上传失败 ${response.status}: ${message}`, false)

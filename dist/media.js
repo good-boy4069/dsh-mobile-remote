@@ -1,6 +1,6 @@
 /**
  * 媒体底座（P1）：入站下载落盘 + 出站上传发送 + 唯一路径校验。
- * 依赖纪律（计划铁律）：只依赖 node:* / types.ts 类型 / protocol 纯函数与类型，
+ * 依赖纪律（计划铁律）：只依赖 node:* / types.ts 类型 / protocol 纯函数与类型 / semaphore.ts（中立信号量），
  * 绝不 import gateway/contracts（防环）。IlinkClient 仅 type-only 引用，实例由装配层注入。
  *
  * 协议事实依据：docs/protocol-notes.md（对照官方 SDK v2.4.6：pic-decrypt.js / upload.js /
@@ -11,6 +11,7 @@ import { mkdirSync } from 'node:fs';
 import { readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ILinkClient, buildCdnDownloadUrl, decryptAesEcb, encryptAesEcb, parseAesKey, } from './protocol.js';
+import { Semaphore } from './semaphore.js';
 import { UploadMediaType, WireItemType } from './types.js';
 /** 单文件下载超时（超时按失败标注，不重试） */
 export const MEDIA_DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -61,28 +62,6 @@ export function mediaKindOf(fileName) {
     if (['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'].includes(ext))
         return 'video';
     return 'file';
-}
-// ── 下载信号量（R7：acquire 后 try/finally 恒释放，含超时/abort/异常） ──
-export class DownloadLimiter {
-    limit;
-    #active = 0;
-    #waiters = [];
-    constructor(limit = DOWNLOAD_CONCURRENCY) {
-        this.limit = limit;
-    }
-    async acquire() {
-        if (this.#active < this.limit) {
-            this.#active += 1;
-            return () => this.#release();
-        }
-        await new Promise((resolve) => this.#waiters.push(resolve));
-        this.#active += 1;
-        return () => this.#release();
-    }
-    #release() {
-        this.#active -= 1;
-        this.#waiters.shift()?.();
-    }
 }
 /**
  * 下载并解密单个媒体 item（官方 pic-decrypt.js 同构 + 本项目增强）：
@@ -360,7 +339,7 @@ export function buildMediaWireItem(kind, uploaded) {
 }
 export class MediaService {
     #options;
-    #limiter = new DownloadLimiter();
+    #limiter = new Semaphore(DOWNLOAD_CONCURRENCY);
     constructor(options) { this.#options = options; }
     /** 入站：逐 item 下载落盘（契约实现） */
     processInbound(items, dedupeKey) {

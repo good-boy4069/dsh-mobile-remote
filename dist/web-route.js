@@ -46,7 +46,6 @@ async function jsonBody(request) {
         throw new Error('请求体必须是 JSON 对象');
     return parsed;
 }
-const escapeHtml = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /**
  * 把值安全嵌入 <script> 的 JS 字面量。
  * JSON.stringify 天然转义引号；额外把 `<` 转义为 \u003c 防 `</script>` 提前闭合。

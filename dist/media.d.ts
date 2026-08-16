@@ -1,4 +1,5 @@
 import { ILinkClient } from './protocol.js';
+import { Semaphore } from './semaphore.js';
 import { type WireItem } from './types.js';
 /** 单文件下载超时（超时按失败标注，不重试） */
 export declare const MEDIA_DOWNLOAD_TIMEOUT_MS = 60000;
@@ -17,12 +18,6 @@ export declare function stableInboundFileName(originalName: string, dedupeKey: s
 export declare function dateDirName(now?: Date): string;
 /** 按扩展名路由媒体类型（官方 send-media.js 按 MIME 路由，本项目按扩展名保守判定） */
 export declare function mediaKindOf(fileName: string): 'image' | 'video' | 'file';
-export declare class DownloadLimiter {
-    #private;
-    readonly limit: number;
-    constructor(limit?: number);
-    acquire(): Promise<() => void>;
-}
 export interface DownloadMediaOptions {
     cdnBase: string;
     maxMediaBytes: number;
@@ -55,7 +50,7 @@ export interface InboundMediaDeps {
         info(message: string): void;
         error(message: string): void;
     };
-    limiter: DownloadLimiter;
+    limiter: Semaphore;
 }
 export interface InboundMediaFailure {
     name: string;

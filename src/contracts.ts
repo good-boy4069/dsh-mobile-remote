@@ -181,28 +181,8 @@ export interface MediaHandle {
   sendFile(chatId: string, filePath: string, caption?: string): Promise<SendFileResult>
 }
 
-/** 通用信号量（P1：全局处理限额器(8) 与下载信号量(3) 共用语义；finally 恒释放由调用方保证） */
-export class Semaphore {
-  #active = 0
-  readonly #waiters: Array<() => void> = []
-
-  constructor(readonly limit: number) {}
-
-  async acquire(): Promise<() => void> {
-    if (this.#active < this.limit) {
-      this.#active += 1
-      return () => this.#release()
-    }
-    await new Promise<void>((resolve) => this.#waiters.push(resolve))
-    this.#active += 1
-    return () => this.#release()
-  }
-
-  #release(): void {
-    this.#active -= 1
-    this.#waiters.shift()?.()
-  }
-}
+// 通用信号量（防屎山：唯一实现见 semaphore.ts；此处 re-export 保持既有引用点不变）
+export { Semaphore } from './semaphore.js'
 
 
 /** 统一 sleep（abort 安全） */

@@ -192,7 +192,7 @@ export function createGatewayHarness(services: HarnessServices): GatewayHarness 
         listenerMap.clear()
       }
     },
-    async flushAndExtract(agentSessionId: string, chatId: string, afterSeq: number) {
+    async flushAndExtract(agentSessionId: string, _chatId: string, afterSeq: number) {
       const agent = agents.get(toSessionId(agentSessionId))
       if (agent === undefined) return { text: '', seq: afterSeq }
       await sessions.flush(agent.session)

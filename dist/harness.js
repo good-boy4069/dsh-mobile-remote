@@ -153,7 +153,7 @@ export function createGatewayHarness(services) {
                 listenerMap.clear();
             };
         },
-        async flushAndExtract(agentSessionId, chatId, afterSeq) {
+        async flushAndExtract(agentSessionId, _chatId, afterSeq) {
             const agent = agents.get(toSessionId(agentSessionId));
             if (agent === undefined)
                 return { text: '', seq: afterSeq };

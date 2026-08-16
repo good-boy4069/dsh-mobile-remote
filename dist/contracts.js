@@ -5,28 +5,8 @@ export function isAllowedMessage(config, message) {
     }
     return config.allowedUsers.includes(message.userId);
 }
-/** 通用信号量（P1：全局处理限额器(8) 与下载信号量(3) 共用语义；finally 恒释放由调用方保证） */
-export class Semaphore {
-    limit;
-    #active = 0;
-    #waiters = [];
-    constructor(limit) {
-        this.limit = limit;
-    }
-    async acquire() {
-        if (this.#active < this.limit) {
-            this.#active += 1;
-            return () => this.#release();
-        }
-        await new Promise((resolve) => this.#waiters.push(resolve));
-        this.#active += 1;
-        return () => this.#release();
-    }
-    #release() {
-        this.#active -= 1;
-        this.#waiters.shift()?.();
-    }
-}
+// 通用信号量（防屎山：唯一实现见 semaphore.ts；此处 re-export 保持既有引用点不变）
+export { Semaphore } from './semaphore.js';
 /** 统一 sleep（abort 安全） */
 export function sleep(ms, signal) {
     return new Promise((resolve, reject) => {
