@@ -1,2 +1,5 @@
 node_modules/
 *.tsbuildinfo
+
+# 官方 SDK 参考源码：版权属于腾讯，不进 Git 仓库（本地保留供协议排查）
+docs/sdk-reference/
