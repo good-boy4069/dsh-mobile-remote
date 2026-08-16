@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { startFailureReason, type StartFailureKind } from '../src/index.js'
+import { resolveWorkspace, startFailureReason, type StartFailureKind } from '../src/index.js'
 
 describe('startFailureReason 五分支文案（P3）', () => {
   const kinds: Array<[StartFailureKind, string, string]> = [
@@ -29,5 +29,55 @@ describe('startFailureReason 五分支文案（P3）', () => {
     const values = ['no-credential', 'empty-allowlist', 'corrupt-state', 'client-construction', 'start-throw']
       .map((kind) => startFailureReason(kind as StartFailureKind))
     expect(new Set(values).size).toBe(5)
+  })
+})
+
+describe('resolveWorkspace 基准链三态（P3/R14，§9 组 3 补齐）', () => {
+  const envKey = 'WEIXIN_DSH_WORKSPACE'
+  const originalEnv = process.env[envKey]
+  const restoreEnv = () => {
+    if (originalEnv === undefined) delete process.env[envKey]
+    else process.env[envKey] = originalEnv
+  }
+  const cfg = { workspace: '' } as Parameters<typeof resolveWorkspace>[0]
+
+  it('registry 解析成功（env 命中且 registry 可解析）→ source=registry（基准链最高优先级）', async () => {
+    process.env[envKey] = '/env/raw'
+    const registry = {
+      resolveByPath: async () => ({ path: '/resolved/by/registry' }),
+      list: () => [{ path: '/registry/first' }],
+    }
+    const result = await resolveWorkspace(cfg, registry)
+    expect(result).toEqual({ workspace: '/resolved/by/registry', source: 'registry' })
+    restoreEnv()
+  })
+
+  it('registry 缺失（env 命中）→ 原样返回 env，source=resolved', async () => {
+    process.env[envKey] = '/tmp/env-ws'
+    const result = await resolveWorkspace(cfg, undefined)
+    expect(result).toEqual({ workspace: '/tmp/env-ws', source: 'resolved' })
+    restoreEnv()
+  })
+
+  it('registry 缺失（env 未设、config 命中）→ source=resolved', async () => {
+    delete process.env[envKey]
+    const result = await resolveWorkspace({ workspace: '/cfg/ws' } as Parameters<typeof resolveWorkspace>[0], undefined)
+    expect(result).toEqual({ workspace: '/cfg/ws', source: 'resolved' })
+    restoreEnv()
+  })
+
+  it('registry 存在且列表非空（env/config 均未设）→ registry 首个，source=registry', async () => {
+    delete process.env[envKey]
+    const registry = { resolveByPath: async () => undefined, list: () => [{ path: '/registry/first' }] }
+    const result = await resolveWorkspace(cfg, registry)
+    expect(result).toEqual({ workspace: '/registry/first', source: 'registry' })
+    restoreEnv()
+  })
+
+  it('全部缺失 → process.cwd()，source=fs（三态全可达）', async () => {
+    delete process.env[envKey]
+    const result = await resolveWorkspace(cfg, undefined)
+    expect(result).toEqual({ workspace: process.cwd(), source: 'fs' })
+    restoreEnv()
   })
 })

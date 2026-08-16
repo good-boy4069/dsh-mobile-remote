@@ -102,8 +102,9 @@ interface WorkspaceRegistryLike {
  * 优先级（红队 C#8a）：WEIXIN_DSH_WORKSPACE 环境变量 > config.workspace（显式配置）
  *        > workspaceRegistry 首个工作区（dsh UI 当前列表第一）> 进程 cwd。
  * @returns workspace 与校验基准来源（P1 R14：健康面板上报 workspaceBaseSource）
+ * 导出供测试（§9 组 3 基准链三态断言）；生产只经 startGateway 调用。
  */
-async function resolveWorkspace(config: Config, registry: WorkspaceRegistryLike | undefined): Promise<{ workspace: string; source: 'registry' | 'resolved' | 'fs' }> {
+export async function resolveWorkspace(config: Config, registry: WorkspaceRegistryLike | undefined): Promise<{ workspace: string; source: 'registry' | 'resolved' | 'fs' }> {
   // 优先级（红队 C#8a）：环境变量 > 显式配置 > registry 首个工作区 > 进程 cwd
   const envWorkspace = process.env.WEIXIN_DSH_WORKSPACE?.trim()
   if (envWorkspace) {
