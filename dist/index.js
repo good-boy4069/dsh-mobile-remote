@@ -11,7 +11,7 @@ import z from '@deepseek-ai/schemastery';
 import { WeixinGateway } from './gateway.js';
 import { createGatewayHarness } from './harness.js';
 import { createLoginRoute } from './web-route.js';
-import { GatewayStateStore, loadGatewayState } from './state.js';
+import { GatewayStateStore, loadGatewayState, selfHealBindings } from './state.js';
 import { validateInboxDir } from './media.js';
 import { registerWeixinSendTool } from './tools.js';
 import { FileLogger, defaultLogPath } from './file-logger.js';
@@ -44,8 +44,9 @@ export const Config = z.object({
  * 优先级（红队 C#8a）：WEIXIN_DSH_WORKSPACE 环境变量 > config.workspace（显式配置）
  *        > workspaceRegistry 首个工作区（dsh UI 当前列表第一）> 进程 cwd。
  * @returns workspace 与校验基准来源（P1 R14：健康面板上报 workspaceBaseSource）
+ * 导出供测试（§9 组 3 基准链三态断言）；生产只经 startGateway 调用。
  */
-async function resolveWorkspace(config, registry) {
+export async function resolveWorkspace(config, registry) {
     // 优先级（红队 C#8a）：环境变量 > 显式配置 > registry 首个工作区 > 进程 cwd
     const envWorkspace = process.env.WEIXIN_DSH_WORKSPACE?.trim();
     if (envWorkspace) {
@@ -158,9 +159,21 @@ export async function apply(ctx, config) {
             error: (message) => ctx.logger?.error?.(`[mobile-remote-weixin] ${message}`),
         },
     });
-    const startGateway = async () => {
+    // 红队B P2：在途守卫——startGateway 有多个 await 窗口，扫码确认等路径可在启动期间再次触发，
+    // 双 gateway/双轮询窄竞态靠「在途 Promise 复读」杜绝（失败后允许重试）。
+    let starting;
+    const startGateway = () => {
         if (gateway !== undefined)
-            return;
+            return Promise.resolve();
+        if (starting !== undefined)
+            return starting;
+        const task = (async () => {
+            await startGatewayOnce();
+        })().finally(() => { starting = undefined; });
+        starting = task;
+        return task;
+    };
+    const startGatewayOnce = async () => {
         health.startFailure = undefined;
         const environmentToken = process.env[config.tokenEnv]?.trim();
         let credential = activeCredential;
@@ -234,6 +247,12 @@ export async function apply(ctx, config) {
             initialState = loadGatewayState(statePath);
         }
         const store = new GatewayStateStore(statePath, initialState);
+        // 红队B P2 修复：加载时自修双 Map 撕裂（此前只在切换路径调用）；有修复立即落盘
+        if (selfHealBindings(store)) {
+            await store.save().catch((error) => {
+                ctx.logger?.warn?.(`[mobile-remote-weixin] 绑定自修落盘失败: ${String(error)}`);
+            });
+        }
         const harness = createGatewayHarness({
             ctx, agents, sessions, agentDefaultModel, sessionQuery: ctx.sessionQuery,
             fs: ctx.get('fs'),

@@ -114,3 +114,23 @@ describe('drainOutbox 重入互斥与 advance 引用身份校验', () => {
     expect(clientState.calls.map(([, text]) => text)).toEqual(['a1', 'b1'])
   })
 })
+
+describe('红队A 修复回归：-14 不重试（自动投递与通知通道）', () => {
+  it('push：-14 立即上抛（1 次，不轰炸）', async () => {
+    const clientState = makeClient()
+    clientState.failNext = 99
+    clientState.failWith = new ILinkError('stale', false, '-14')
+    const { delivery } = makeDelivery({ client: clientState })
+    await expect(delivery.push('c1', '通知')).rejects.toMatchObject({ serverCode: '-14' })
+    expect(clientState.calls).toHaveLength(1)
+  })
+
+  it('sendWithRetry：-14 不可重试 → 只发 1 次即返回（不再静默重试 10 次）', async () => {
+    const clientState = makeClient()
+    clientState.failNext = 99
+    clientState.failWith = new ILinkError('stale', false, '-14')
+    const { delivery } = makeDelivery({ client: clientState })
+    await delivery.sendWithRetry('c1', '回复')
+    expect(clientState.calls).toHaveLength(1)
+  })
+})

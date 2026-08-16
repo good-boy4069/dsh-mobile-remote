@@ -873,3 +873,17 @@ describe('多会话管理（P4）', () => {
     expect(sent.some((t) => t.includes('已在该会话'))).toBe(true)
   })
 })
+
+describe('红队B 修复回归：占位命令已移除（未识别命令进模型）', () => {
+  it('/model 与 /toggle-debug 作为普通消息进 agent（不再回「将在 P3/P4 启用」）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/model' }))
+    const handle = [...harness.handles.values()][0]!
+    expect(handle.followupCalls).toEqual(['/model'])
+    expect(sent.some((t) => t.includes('将在 P3'))).toBe(false)
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/toggle-debug' }))
+    expect(handle.followupCalls).toEqual(['/model', '/toggle-debug'])
+  })
+})

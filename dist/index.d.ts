@@ -12,6 +12,7 @@ export interface Config {
     maxMessageChars: number;
     maxMediaBytes: number;
     permissionMode: string;
+    /** @deprecated 红队B P2：死配置（无消费方）。schema 保留以免旧配置报错，但不再宣传。 */
     replyProgressMessages: boolean;
     retryDelayMs: number;
     emptyPollDelayMs: number;
@@ -35,6 +36,26 @@ interface StoredCredential {
     userId?: string;
     savedAt: string;
 }
+interface WorkspaceRegistryLike {
+    resolveByPath(path: string): Promise<{
+        path?: string;
+    } | undefined>;
+    list(): Array<{
+        path?: string;
+        title?: string;
+    }>;
+}
+/**
+ * 解析微信新会话的默认工作区（用户需求：自动选 dsh 当前工作区）。
+ * 优先级（红队 C#8a）：WEIXIN_DSH_WORKSPACE 环境变量 > config.workspace（显式配置）
+ *        > workspaceRegistry 首个工作区（dsh UI 当前列表第一）> 进程 cwd。
+ * @returns workspace 与校验基准来源（P1 R14：健康面板上报 workspaceBaseSource）
+ * 导出供测试（§9 组 3 基准链三态断言）；生产只经 startGateway 调用。
+ */
+export declare function resolveWorkspace(config: Config, registry: WorkspaceRegistryLike | undefined): Promise<{
+    workspace: string;
+    source: 'registry' | 'resolved' | 'fs';
+}>;
 /**
  * 凭据自管回退文件（与 credentials 服务双写，防条目丢失后网关静默失效）：
  * credentials 服务条目缺失时从这里恢复，保证 dsh web 重启后扫码结果仍可用。

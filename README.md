@@ -74,7 +74,6 @@ dsh web
 | `WEIXIN_MAX_MESSAGE_CHARS` | 3500 | 单条回复分块长度 |
 | `WEIXIN_MAX_MEDIA_BYTES` | 100MiB | 媒体大小上限 |
 | `WEIXIN_PERMISSION_MODE` | `full` | `full`=全权限；`strict`=工具白名单+审批（预留） |
-| `WEIXIN_REPLY_PROGRESS` | 关 | 设 `1` 开启工具进度消息 |
 | `WEIXIN_DSH_WORKSPACE` | 自动 | 微信新会话默认工作区（优先级：本变量 > 显式配置 > dsh 当前工作区 > 进程目录） |
 
 cordis 配置项（config 键）：

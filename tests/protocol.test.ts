@@ -135,3 +135,27 @@ describe('ILinkClient.sendText 过期自愈（计划 D3）', () => {
     expect(bodies[1]).not.toContain('ctx-stale')
   })
 })
+
+describe('红队A 修复回归：-14 取值与可重试性', () => {
+  it('errcode=0/ret=-14 → serverCode=-14 且不可重试（非零优先，不因 ?? 优先级漏判）', async () => {
+    const client = new ILinkClient({
+      token: 't',
+      fetchImpl: mockFetch((url) => {
+        if (url.endsWith('/getupdates')) return jsonResponse({ ret: 0, msgs: [] })
+        return jsonResponse({ ret: -14, errcode: 0, errmsg: 'stale' })
+      }),
+    })
+    await expect(client.sendText('u1', 'x')).rejects.toMatchObject({ serverCode: '-14', retryable: false })
+  })
+
+  it('errcode=-14/ret=0 → serverCode=-14 且不可重试', async () => {
+    const client = new ILinkClient({
+      token: 't',
+      fetchImpl: mockFetch((url) => {
+        if (url.endsWith('/getupdates')) return jsonResponse({ ret: 0, msgs: [] })
+        return jsonResponse({ ret: 0, errcode: -14, errmsg: 'stale' })
+      }),
+    })
+    await expect(client.sendText('u1', 'x')).rejects.toMatchObject({ serverCode: '-14', retryable: false })
+  })
+})

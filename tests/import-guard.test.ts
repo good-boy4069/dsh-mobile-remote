@@ -39,3 +39,12 @@ describe('import-guard（宿主包零值导入）', () => {
     expect(violations).toEqual([])
   })
 })
+
+describe('cordis.patch.yml 配置门禁（红队B P1 修复回归）', () => {
+  it('tokenEnv 必须是环境变量名字面量（而非其值）；死配置不再出现', () => {
+    const patch = readFileSync(path.join(__dirname, '..', 'cordis.patch.yml'), 'utf-8')
+    expect(patch).toContain("tokenEnv: 'WEIXIN_BOT_TOKEN'")
+    expect(patch).not.toContain('tokenEnv: !!js')
+    expect(patch).not.toContain('WEIXIN_REPLY_PROGRESS')
+  })
+})

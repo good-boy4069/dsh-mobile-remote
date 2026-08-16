@@ -119,7 +119,6 @@ export class ILinkClient {
     const response = await this.#fetch(`${this.#apiBase}${path}`, {
       method: 'POST',
       signal: requestSignal,
-      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         authorizationtype: 'ilink_bot_token',
@@ -142,7 +141,6 @@ export class ILinkClient {
     const response = await this.#fetch(`${this.#apiBase}${path}`, {
       method: 'GET',
       signal: requestSignal,
-      redirect: 'error',
       headers: {
         'ilink-app-id': ILINK_APP_ID,
         'ilink-app-clientversion': String(CLIENT_VERSION),
@@ -156,9 +154,12 @@ export class ILinkClient {
 
   #assertSuccess(result: { ret?: number; errcode?: number; errmsg?: string }, operation: string): void {
     if ((result.ret ?? 0) !== 0 || (result.errcode ?? 0) !== 0) {
-      // serverCode 供调用方识别 -14（会话令牌过期）等特征错误（P2 文案定稿）
-      const code = result.errcode ?? result.ret ?? 0
-      throw new ILinkError(`${operation} 失败 (ret=${result.ret ?? 0}, errcode=${result.errcode ?? 0}): ${result.errmsg ?? '未知错误'}`, true, String(code))
+      // serverCode 供调用方识别 -14（会话令牌过期）等特征错误（P2 文案定稿）。
+      // 红队A P2 修复：`errcode ?? ret` 在 errcode=0/ret=-14 时会漏判——非零优先。
+      const code = (result.errcode ?? 0) !== 0 ? result.errcode : (result.ret ?? 0)
+      // 红队A P2：-14（会话令牌过期，SDK 暂停 1h）重试无意义——标记不可重试，杜绝自动投递路径静默重试 10 次
+      const retryable = String(code) !== '-14'
+      throw new ILinkError(`${operation} 失败 (ret=${result.ret ?? 0}, errcode=${result.errcode ?? 0}): ${result.errmsg ?? '未知错误'}`, retryable, String(code))
     }
   }
 
@@ -365,8 +366,7 @@ export class ILinkClient {
           headers: { 'content-type': 'application/octet-stream' },
           body: new Uint8Array(input.ciphertext),
           signal: requestSignal,
-          redirect: 'error',
-        })
+            })
         if (response.status >= 400 && response.status < 500) {
           const message = response.headers.get('x-error-message') ?? `HTTP ${response.status}`
           throw new ILinkError(`CDN 上传失败 ${response.status}: ${message}`, false)

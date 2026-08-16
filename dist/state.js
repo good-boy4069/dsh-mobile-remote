@@ -80,18 +80,27 @@ function migrate(value) {
 }
 /**
  * B15：chats 与 agentChats 双 Map 撕裂自修——以 chats 为权威重建反向映射，
- * 加载时调用一次（applySwitchBinding 前也会调用兜底）。
+ * 加载时调用一次（红队B P2 修复：加载路径此前漏调，现由 index.ts 构造 store 后显式调用；
+ * applySwitchBinding 前也会调用兜底）。
+ * @returns 是否实际修复了撕裂（true 时调用方应 save 落盘）
  */
 export function selfHealBindings(store) {
     const { chats, agentChats } = store.state;
+    let changed = false;
     for (const sessionId of Object.keys(agentChats)) {
         const chatId = agentChats[sessionId];
-        if (chats[chatId] !== sessionId)
+        if (chats[chatId] !== sessionId) {
             delete agentChats[sessionId];
+            changed = true;
+        }
     }
     for (const [chatId, sessionId] of Object.entries(chats)) {
-        agentChats[sessionId] = chatId;
+        if (agentChats[sessionId] !== chatId) {
+            agentChats[sessionId] = chatId;
+            changed = true;
+        }
     }
+    return changed;
 }
 /** 串行化写（防并发撕裂）+ 原子替换（tmp+rename）+ 0600 */
 export class GatewayStateStore {

@@ -133,7 +133,7 @@ export async function downloadMedia(item, opts) {
         // 流式累计，超限立即 abort（R7）：controller 接入 fetch signal，abort 会真正切断下载
         const controller = new AbortController();
         const combined = AbortSignal.any([requestSignal, controller.signal]);
-        const response = await fetchImpl(url, { signal: combined, redirect: 'error' });
+        const response = await fetchImpl(url, { signal: combined }); // 红队A P1：对齐官方 SDK 默认 follow（CDN 存在区域分片 302）
         if (!response.ok)
             throw new CdnHttpError(response.status);
         const declared = Number(response.headers.get('content-length') ?? 'NaN');
@@ -312,14 +312,15 @@ export async function resolveSendablePath(input, roots) {
  */
 export function validateInboxDir(requested, base, defaultInboxRoot) {
     return (async () => {
+        // 红队A P2：默认目录同样 realpath 归一（与覆盖路径同规格；符号链接工作区下路径一致）
         if (requested.trim() === '')
-            return { dir: defaultInboxRoot };
+            return { dir: await realpathAllowMissing(defaultInboxRoot) };
         const realBase = await realpathAllowMissing(base);
         const resolved = await realpathAllowMissing(requested);
         const inside = resolved === realBase || resolved.startsWith(realBase + path.sep);
         if (inside)
             return { dir: resolved };
-        return { dir: defaultInboxRoot, warning: `inboxDir 越界已回退默认（${resolved} 不在 ${realBase} 内）` };
+        return { dir: await realpathAllowMissing(defaultInboxRoot), warning: `inboxDir 越界已回退默认（${resolved} 不在 ${realBase} 内）` };
     })();
 }
 /** 读文件 + 计算明文 md5 + 生成 filekey/aeskey（官方 upload.js uploadMediaToCdn 同构） */

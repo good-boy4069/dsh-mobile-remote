@@ -73,16 +73,8 @@ export class CommandRouter {
                 await this.deps.reply(chatId, `当前默认工作区: ${this.deps.config.workspace}`);
                 return;
             }
-            case '/model': {
-                // P1 简化：显示当前模型信息由 harness 提供（P3 联调切换）
-                await this.deps.reply(chatId, '模型切换将在 P3 阶段与 harness 联调后启用。');
-                return;
-            }
-            case '/mode':
-            case '/thoughtlevel': {
-                await this.deps.reply(chatId, '该参数调整将在 P3 阶段启用。');
-                return;
-            }
+            // 红队B P2：/model /mode /thoughtlevel /toggle-debug 为永无下文的孤儿占位 stub——
+            // 已删除，未识别命令统一走 default（作为普通消息进 agent），与既有语义一致
             case '/send': {
                 // P1：出站文件（唯一校验函数 + 上传 + 发送；错误不含密钥）
                 const target = args.trim();
@@ -120,10 +112,6 @@ export class CommandRouter {
                 await this.deps.reply(chatId, COMMAND_HELP);
                 // 已展示清单：落盘标记，防 pipeline 的首次互动补发再发一遍
                 await this.deps.markHelpShown(chatId);
-                return;
-            }
-            case '/toggle-debug': {
-                await this.deps.reply(chatId, '调试模式将在 P4 阶段启用。');
                 return;
             }
             default: {

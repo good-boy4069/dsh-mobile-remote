@@ -6,6 +6,7 @@
 import { ILinkError } from './protocol.js';
 import { extractSendFileLines, filterMarkdown, splitText } from './text.js';
 import { sleep } from './contracts.js';
+import path from 'node:path';
 /** 单条消息最大重试次数（防无限重试霸占 outbox） */
 export const MAX_SEND_RETRIES = 10;
 /** P2：通知直发重试上限（失败上抛，由工具/规则 B 定文案） */
@@ -58,10 +59,11 @@ export class Delivery {
         log.info(`投递: chat=${chatId} chunks=${chunks.length} files=${files.length}`);
         await this.drainOutbox(chatId);
         // P1：文本之后逐文件上传发送（caption 语义：先文后媒体）；失败只记日志（不重发、不轰炸）
+        // 红队A P2：日志只记文件名与原因，不记原始路径（路径不进日志）
         for (const file of files) {
             const result = await this.deps.media.sendFile(chatId, file);
             if (!result.ok)
-                log.error(`回复文件发送失败: ${file}: ${result.error ?? ''}`);
+                log.error(`回复文件发送失败: ${path.basename(file)}: ${result.error ?? '未知错误'}`);
         }
     }
     /** P1：出站文件发送（/send 与 weixin_send.filePath 双入口共用唯一校验函数）；永不 throw */

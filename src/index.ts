@@ -19,7 +19,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { WeixinGateway, type AgentHandle } from './gateway.js'
 import { createGatewayHarness } from './harness.js'
 import { createLoginRoute } from './web-route.js'
-import { GatewayStateStore, loadGatewayState } from './state.js'
+import { GatewayStateStore, loadGatewayState, selfHealBindings } from './state.js'
 import { validateInboxDir } from './media.js'
 import { registerWeixinSendTool } from './tools.js'
 import { FileLogger, defaultLogPath } from './file-logger.js'
@@ -41,6 +41,7 @@ export interface Config {
   maxMessageChars: number
   maxMediaBytes: number
   permissionMode: string
+  /** @deprecated 红队B P2：死配置（无消费方）。schema 保留以免旧配置报错，但不再宣传。 */
   replyProgressMessages: boolean
   retryDelayMs: number
   emptyPollDelayMs: number
@@ -223,8 +224,20 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     },
   })
 
-  const startGateway = async (): Promise<void> => {
-    if (gateway !== undefined) return
+  // 红队B P2：在途守卫——startGateway 有多个 await 窗口，扫码确认等路径可在启动期间再次触发，
+  // 双 gateway/双轮询窄竞态靠「在途 Promise 复读」杜绝（失败后允许重试）。
+  let starting: Promise<void> | undefined
+  const startGateway = (): Promise<void> => {
+    if (gateway !== undefined) return Promise.resolve()
+    if (starting !== undefined) return starting
+    const task = (async () => {
+      await startGatewayOnce()
+    })().finally(() => { starting = undefined })
+    starting = task
+    return task
+  }
+
+  const startGatewayOnce = async (): Promise<void> => {
     health.startFailure = undefined
     const environmentToken = process.env[config.tokenEnv]?.trim()
     let credential = activeCredential
@@ -291,6 +304,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       initialState = loadGatewayState(statePath)
     }
     const store = new GatewayStateStore(statePath, initialState)
+    // 红队B P2 修复：加载时自修双 Map 撕裂（此前只在切换路径调用）；有修复立即落盘
+    if (selfHealBindings(store)) {
+      await store.save().catch((error) => {
+        ctx.logger?.warn?.(`[mobile-remote-weixin] 绑定自修落盘失败: ${String(error)}`)
+      })
+    }
     const harness = createGatewayHarness({
       ctx, agents, sessions, agentDefaultModel, sessionQuery: ctx.sessionQuery,
       fs: ctx.get('fs') as Parameters<typeof createGatewayHarness>[0]['fs'],

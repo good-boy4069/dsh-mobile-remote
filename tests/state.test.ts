@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { GatewayStateStore, loadGatewayState, StateCorruptError } from '../src/state.js'
+import { GatewayStateStore, loadGatewayState, selfHealBindings, StateCorruptError } from '../src/state.js'
 
 function tempDir(): string { return mkdtempSync(path.join(tmpdir(), 'dsh-weixin-test-')) }
+
+function makeStore() {
+  const dir = tempDir()
+  const filePath = path.join(dir, 'state.json')
+  return { store: new GatewayStateStore(filePath, loadGatewayState(filePath)), dir }
+}
 
 describe('状态持久化（计划 W8）', () => {
   it('load → save → load 往返一致，权限 0600', async () => {
@@ -90,5 +96,24 @@ describe('状态向后兼容迁移（本次实测事故回归）', () => {
     expect(state.helpSent).toEqual({})
     expect(state.chats['u1']).toBe('sess-1')
     rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('selfHealBindings 返回值（红队B 修复：加载时调用依据）', () => {
+  it('撕裂状态 → 修复并返回 true', () => {
+    const { store } = makeStore()
+    store.state.chats['c1'] = 's1'
+    store.state.agentChats['s1'] = 'c2' // 撕裂
+    store.state.agentChats['s2'] = 'c9' // 幽灵（chats 无）
+    expect(selfHealBindings(store)).toBe(true)
+    expect(store.state.agentChats['s1']).toBe('c1')
+    expect(store.state.agentChats['s2']).toBeUndefined()
+  })
+
+  it('一致状态 → false（不触发多余落盘）', () => {
+    const { store } = makeStore()
+    store.state.chats['c1'] = 's1'
+    store.state.agentChats['s1'] = 'c1'
+    expect(selfHealBindings(store)).toBe(false)
   })
 })
