@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveWorkspace, startFailureReason, type StartFailureKind } from '../src/index.js'
+import { resolveWorkspace, shouldRotateCredential, startFailureReason, type StartFailureKind } from '../src/index.js'
 
 describe('startFailureReason 五分支文案（P3）', () => {
   const kinds: Array<[StartFailureKind, string, string]> = [
@@ -79,5 +79,17 @@ describe('resolveWorkspace 基准链三态（P3/R14，§9 组 3 补齐）', () =
     const result = await resolveWorkspace(cfg, undefined)
     expect(result).toEqual({ workspace: process.cwd(), source: 'fs' })
     restoreEnv()
+  })
+})
+
+describe('shouldRotateCredential（P3.1 凭据轮换判定）', () => {
+  it('previous 为 undefined（env 令牌启动）→ 需要轮换', () => {
+    expect(shouldRotateCredential(undefined, { token: 'new' })).toBe(true)
+  })
+  it('令牌相同 → 不轮换（同账号重复扫码不打断服务）', () => {
+    expect(shouldRotateCredential({ token: 'same' }, { token: 'same' })).toBe(false)
+  })
+  it('令牌不同 → 轮换（-14 过期后的新令牌必须生效）', () => {
+    expect(shouldRotateCredential({ token: 'old' }, { token: 'new' })).toBe(true)
   })
 })

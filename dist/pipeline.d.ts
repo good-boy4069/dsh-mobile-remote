@@ -25,8 +25,8 @@ export interface PipelineDeps {
     delivery: DeliveryHandle;
     media: MediaHandle;
     typing(chatId: string, userId: string): Promise<void>;
-    /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询） */
-    onActivity?(activity: PipelineActivity): void;
+    /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询）；detail 携带原始错误供 -14 等特征识别 */
+    onActivity?(activity: PipelineActivity, detail?: unknown): void;
 }
 export declare class Pipeline {
     #private;

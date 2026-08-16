@@ -158,6 +158,15 @@ export async function writeCredentialFallback(filePath: string, value: string): 
   await rename(tmp, filePath)
 }
 
+/**
+ * P3.1 凭据轮换判定（2026-08-16 现场事故修复）：运行中重新扫码拿到新令牌时，
+ * 旧客户端必须被替换——否则旧令牌过期（-14）后新消息永远进不来。
+ * previous 为 undefined（如 env 令牌启动的网关）也视为需要轮换。
+ */
+export function shouldRotateCredential(previous: { token: string } | undefined, next: { token: string }): boolean {
+  return previous === undefined || previous.token !== next.token
+}
+
 /** P3：网关启动失败五分支原因（health.startFailure 文案；测试逐分支断言） */
 export type StartFailureKind = 'no-credential' | 'empty-allowlist' | 'corrupt-state' | 'client-construction' | 'start-throw'
 
@@ -361,6 +370,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
 
   const saveCredential = async (input: { token: string; accountId: string; apiBase: string; userId: string }): Promise<void> => {
+    const previousCredential = activeCredential // P3.1：轮换比较基准（赋值前快照）
     const stored: StoredCredential = {
       token: input.token, accountId: input.accountId,
       apiBase: input.apiBase || config.apiBase,
@@ -378,6 +388,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       await writeCredentialFallback(credentialFallbackPath, JSON.stringify(stored, null, 2))
     } catch (error) {
       ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据回退文件失败: ${String(error)}`)
+    }
+    // P3.1：运行中重新扫码 → 凭据轮换（旧客户端令牌已过期，必须换新客户端；
+    // 重启会短暂中断在途 turn，但绑定关系/会话历史经持久化完整保留，下条消息自动重连）
+    if (gateway !== undefined && shouldRotateCredential(previousCredential, stored)) {
+      ctx.logger?.info?.('[mobile-remote-weixin] 检测到新凭据，重启网关以换用新令牌')
+      await gateway.dispose().catch(() => undefined)
+      gateway = undefined
+      await startGateway()
     }
   }
 

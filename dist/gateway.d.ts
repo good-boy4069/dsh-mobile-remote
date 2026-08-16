@@ -5,7 +5,7 @@
  *   - 收尾：abort → notifyStop → 管线 flush → turn/end 注销 → 落盘 → 绑定释放
  *   - typing ticket 缓存（唯一残留的客户端交互杂务，TYPING_TICKET_MAX_TTL_MS 内随机刷新）
  */
-import type { ILinkClient } from './protocol.js';
+import { type ILinkClient } from './protocol.js';
 import { GatewayStateStore } from './state.js';
 import type { GatewayConfig, GatewayHarness, GatewayHealth, GatewayLogger, TypingTicketProvider, WeixinToolTarget } from './contracts.js';
 import type { InboundMessage } from './types.js';

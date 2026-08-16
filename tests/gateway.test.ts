@@ -8,7 +8,7 @@ import {
   type AgentHandle, type GatewayHarness,
 } from '../src/gateway.js'
 import { filterMarkdown, sortSessions, splitText, COMMAND_HELP } from '../src/text.js'
-import { ILinkClient } from '../src/protocol.js'
+import { ILinkClient, ILinkError } from '../src/protocol.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
 import type { GatewayHealth, WeixinToolTarget } from '../src/contracts.js'
 import type { InboundMessage } from '../src/types.js'
@@ -885,5 +885,77 @@ describe('红队B 修复回归：占位命令已移除（未识别命令进模�
     expect(sent.some((t) => t.includes('将在 P3'))).toBe(false)
     await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/toggle-debug' }))
     expect(handle.followupCalls).toEqual(['/model', '/toggle-debug'])
+  })
+})
+
+describe('健康降级：-14 会话令牌过期（P3.1 现场事故）', () => {
+  function makeStaleClient(failTimes: number) {
+    let polls = 0
+    return new ILinkClient({
+      token: 't',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('getupdates')) {
+          polls += 1
+          if (polls <= failTimes) throw new ILinkError('getupdates 失败 (ret=0, errcode=-14): session timeout', false, '-14')
+          return new Response(JSON.stringify({ ret: 0, msgs: [] }), { status: 200 })
+        }
+        if (url.includes('sendmessage')) return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+        return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+      }) as typeof fetch,
+    })
+  }
+
+  function staleHealth(): GatewayHealth {
+    return {
+      running: false, startedAt: undefined, lastPollAt: undefined, lastInboundAt: undefined,
+      consecutivePollErrors: 0, boundChatCount: 0, outboxChatCount: 0, pendingCount: 0,
+      credential: { hasToken: true }, toolsAvailable: true, workspaceBaseSource: undefined, startFailure: undefined,
+    }
+  }
+
+  function makeStaleGateway(client: ILinkClient, health: GatewayHealth) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'stale-'))
+    const statePath = path.join(dir, 'state.json')
+    const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+    const gateway = new WeixinGateway({
+      client, store,
+      harness: makeHarness(),
+      health,
+      config: {
+        allowedUsers: ['u1'], allowedGroups: [], workspace: '/tmp/ws',
+        maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 50, emptyPollDelayMs: 10,
+        cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
+        inboxDir: '', workspaceBaseSource: 'resolved',
+        notifyChatId: '', notifyOnTurnEnd: false,
+      },
+      typing: { getForUser: async () => undefined },
+      logger: { info: () => {}, error: () => {} },
+    })
+    return { gateway, dir }
+  }
+
+  it('-14 连续 ≥3 次 → running=false + 提示重新扫码', async () => {
+    const health = staleHealth()
+    const { gateway, dir } = makeStaleGateway(makeStaleClient(99), health)
+    await gateway.start()
+    await new Promise((resolve) => setTimeout(resolve, 1500)) // 非重试错误休眠 300ms，3 次约 900ms
+    expect(health.running).toBe(false)
+    expect(health.startFailure).toContain('重新扫码')
+    expect(health.consecutivePollErrors).toBeGreaterThanOrEqual(3)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('-14 偶发（<3 次）后恢复 → 不降级；poll-ok 自愈清空计数', async () => {
+    const health = staleHealth()
+    const { gateway, dir } = makeStaleGateway(makeStaleClient(2), health)
+    await gateway.start()
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect(health.running).toBe(true)
+    expect(health.startFailure).toBeUndefined()
+    expect(health.consecutivePollErrors).toBe(0) // poll-ok 已复位
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
   })
 })

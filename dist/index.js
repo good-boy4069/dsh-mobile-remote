@@ -101,6 +101,14 @@ export async function writeCredentialFallback(filePath, value) {
     await writeFile(tmp, value, { mode: 0o600 });
     await rename(tmp, filePath);
 }
+/**
+ * P3.1 凭据轮换判定（2026-08-16 现场事故修复）：运行中重新扫码拿到新令牌时，
+ * 旧客户端必须被替换——否则旧令牌过期（-14）后新消息永远进不来。
+ * previous 为 undefined（如 env 令牌启动的网关）也视为需要轮换。
+ */
+export function shouldRotateCredential(previous, next) {
+    return previous === undefined || previous.token !== next.token;
+}
 export function startFailureReason(kind, detail) {
     const suffix = detail === undefined || detail === '' ? '' : `（${detail}）`;
     switch (kind) {
@@ -310,6 +318,7 @@ export async function apply(ctx, config) {
         }
     };
     const saveCredential = async (input) => {
+        const previousCredential = activeCredential; // P3.1：轮换比较基准（赋值前快照）
         const stored = {
             token: input.token, accountId: input.accountId,
             apiBase: input.apiBase || config.apiBase,
@@ -328,6 +337,14 @@ export async function apply(ctx, config) {
         }
         catch (error) {
             ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据回退文件失败: ${String(error)}`);
+        }
+        // P3.1：运行中重新扫码 → 凭据轮换（旧客户端令牌已过期，必须换新客户端；
+        // 重启会短暂中断在途 turn，但绑定关系/会话历史经持久化完整保留，下条消息自动重连）
+        if (gateway !== undefined && shouldRotateCredential(previousCredential, stored)) {
+            ctx.logger?.info?.('[mobile-remote-weixin] 检测到新凭据，重启网关以换用新令牌');
+            await gateway.dispose().catch(() => undefined);
+            gateway = undefined;
+            await startGateway();
         }
     };
     // P2：notifyChatId 配置时全局注册 weixin_send（Web 未绑定会话可推到通知目标；tools 缺失静默降级）

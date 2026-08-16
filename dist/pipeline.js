@@ -92,7 +92,7 @@ export class Pipeline {
             catch (error) {
                 if (signal.aborted)
                     return;
-                this.#reportActivity('poll-error');
+                this.#reportActivity('poll-error', error);
                 if (error instanceof ILinkError && !error.retryable) {
                     // P4-15：认证/参数类错误重试无意义，但轮询必须继续（token 可能被重新扫码修复）
                     log.error(`轮询失败（不可重试）: ${String(error)}`);
@@ -105,9 +105,9 @@ export class Pipeline {
         }
     }
     /** P3：活动上报护栏——独立 try/catch，异常只记日志绝不影响轮询 */
-    #reportActivity(activity) {
+    #reportActivity(activity, detail) {
         try {
-            this.deps.onActivity?.(activity);
+            this.deps.onActivity?.(activity, detail);
         }
         catch (error) {
             try {

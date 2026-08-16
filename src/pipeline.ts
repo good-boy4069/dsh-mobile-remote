@@ -38,8 +38,8 @@ export interface PipelineDeps {
   delivery: DeliveryHandle
   media: MediaHandle
   typing(chatId: string, userId: string): Promise<void>
-  /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询） */
-  onActivity?(activity: PipelineActivity): void
+  /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询）；detail 携带原始错误供 -14 等特征识别 */
+  onActivity?(activity: PipelineActivity, detail?: unknown): void
 }
 
 export class Pipeline {
@@ -118,7 +118,7 @@ export class Pipeline {
         this.#reportActivity('poll-ok')
       } catch (error) {
         if (signal.aborted) return
-        this.#reportActivity('poll-error')
+        this.#reportActivity('poll-error', error)
         if (error instanceof ILinkError && !error.retryable) {
           // P4-15：认证/参数类错误重试无意义，但轮询必须继续（token 可能被重新扫码修复）
           log.error(`轮询失败（不可重试）: ${String(error)}`)
@@ -132,9 +132,9 @@ export class Pipeline {
   }
 
   /** P3：活动上报护栏——独立 try/catch，异常只记日志绝不影响轮询 */
-  #reportActivity(activity: PipelineActivity): void {
+  #reportActivity(activity: PipelineActivity, detail?: unknown): void {
     try {
-      this.deps.onActivity?.(activity)
+      this.deps.onActivity?.(activity, detail)
     } catch (error) {
       try {
         this.deps.log.error(`活动上报异常（忽略）: ${String(error)}`)

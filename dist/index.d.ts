@@ -63,6 +63,16 @@ export declare function resolveWorkspace(config: Config, registry: WorkspaceRegi
 export declare function readCredentialFallback(filePath: string): Promise<StoredCredential | undefined>;
 /** 原子写入（tmp + rename）且 0600，与 state.ts 同款持久化纪律 */
 export declare function writeCredentialFallback(filePath: string, value: string): Promise<void>;
+/**
+ * P3.1 凭据轮换判定（2026-08-16 现场事故修复）：运行中重新扫码拿到新令牌时，
+ * 旧客户端必须被替换——否则旧令牌过期（-14）后新消息永远进不来。
+ * previous 为 undefined（如 env 令牌启动的网关）也视为需要轮换。
+ */
+export declare function shouldRotateCredential(previous: {
+    token: string;
+} | undefined, next: {
+    token: string;
+}): boolean;
 /** P3：网关启动失败五分支原因（health.startFailure 文案；测试逐分支断言） */
 export type StartFailureKind = 'no-credential' | 'empty-allowlist' | 'corrupt-state' | 'client-construction' | 'start-throw';
 export declare function startFailureReason(kind: StartFailureKind, detail?: string): string;

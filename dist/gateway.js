@@ -1,3 +1,11 @@
+/**
+ * 微信网关装配（编排模块，防屎山拆分后仅剩装配与生命周期）：
+ *   - 组件装配：Delivery（投递）/ ChatBindings（会话绑定）/ CommandRouter（命令）/ Pipeline（恰一次管线）
+ *   - 启动恢复：contextTokens → 反向映射 → 待处理队列 → outbox → 后台轮询
+ *   - 收尾：abort → notifyStop → 管线 flush → turn/end 注销 → 落盘 → 绑定释放
+ *   - typing ticket 缓存（唯一残留的客户端交互杂务，TYPING_TICKET_MAX_TTL_MS 内随机刷新）
+ */
+import { ILinkError } from './protocol.js';
 import { Delivery } from './delivery.js';
 import { ChatBindings } from './binding.js';
 import { CommandRouter } from './command-router.js';
@@ -6,6 +14,10 @@ import { MediaService } from './media.js';
 export { isAllowedMessage } from './contracts.js';
 /** P6-22：typing ticket 缓存 TTL 上限（24h 内随机刷新） */
 const TYPING_TICKET_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+/** P3.1：-14 连续次数阈值（≥3 判为令牌过期，非偶发） */
+const STALE_TOKEN_THRESHOLD = 3;
+/** P3.1：-14 健康降级文案（与 tools.ts 的 -14 文案同源语义，不同受众：健康面板用户） */
+const STALE_TOKEN_HEALTH_TEXT = '微信会话令牌过期（-14），请在本机浏览器打开 /mobile-remote-weixin/login 重新扫码';
 export class WeixinGateway {
     #client;
     #store;
@@ -28,6 +40,8 @@ export class WeixinGateway {
     #toolTargetRef;
     /** P3：插件作用域健康对象（index.ts 持有；本类只写 running/活动字段） */
     #health;
+    /** P3.1：连续 -14（会话令牌过期）计数（≥3 次 → 健康面板降级并提示重新扫码） */
+    #stalePollErrors = 0;
     constructor(input) {
         this.#client = input.client;
         this.#store = input.store;
@@ -94,7 +108,7 @@ export class WeixinGateway {
             delivery: this.#delivery,
             media: this.#media,
             typing: (chatId, userId) => this.#maybeTyping(chatId, userId, true),
-            onActivity: (activity) => this.#recordActivity(activity),
+            onActivity: (activity, detail) => this.#recordActivity(activity, detail),
         });
         // P2：weixin_send 工具句柄（构造即回填；dispose 置 undefined；aborted 为动态 getter）
         const self = this;
@@ -177,16 +191,32 @@ export class WeixinGateway {
     async processForTest(message) {
         await this.#pipeline.processForTest(message);
     }
-    /** P3：健康快照的活动字段（护栏：上报异常只记日志） */
-    #recordActivity(activity) {
+    /** P3：健康快照的活动字段（护栏：上报异常只记日志）。
+     * -14 连续 3 次（会话令牌过期，SDK 暂停 1h）→ running=false + 提示重新扫码；
+     * 恢复（poll-ok）自动复位——令牌轮换/自愈后无需手动干预。 */
+    #recordActivity(activity, detail) {
         try {
             if (this.#health === undefined)
                 return;
             this.#health.lastPollAt = Date.now();
-            if (activity === 'poll-ok')
+            if (activity === 'poll-ok') {
                 this.#health.consecutivePollErrors = 0;
-            if (activity === 'poll-error')
+                this.#stalePollErrors = 0;
+                if (this.#health.startFailure === STALE_TOKEN_HEALTH_TEXT) {
+                    this.#health.startFailure = undefined;
+                    this.#health.running = true;
+                }
+            }
+            if (activity === 'poll-error') {
                 this.#health.consecutivePollErrors += 1;
+                if (detail instanceof ILinkError && detail.serverCode === '-14') {
+                    this.#stalePollErrors += 1;
+                    if (this.#stalePollErrors >= STALE_TOKEN_THRESHOLD) {
+                        this.#health.running = false;
+                        this.#health.startFailure = STALE_TOKEN_HEALTH_TEXT;
+                    }
+                }
+            }
             if (activity === 'inbound')
                 this.#health.lastInboundAt = Date.now();
         }
