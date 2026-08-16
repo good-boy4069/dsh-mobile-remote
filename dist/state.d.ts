@@ -1,4 +1,4 @@
-import type { GatewayState, PendingInbound } from './types.js';
+import type { GatewayState, OutboxEntry, PendingInbound } from './types.js';
 export declare class StateCorruptError extends Error {
     constructor(message: string);
 }
@@ -22,7 +22,11 @@ export declare class GatewayStateStore {
     hasSeen(dedupeKey: string): boolean;
     recordExecuted(dedupeKey: string, op: string): void;
     setOutbox(chatId: string, chunks: string[]): void;
-    advanceOutbox(chatId: string): void;
+    /**
+     * 推进 outbox 游标（P2 引用身份校验）：entry 仍为当前才推进，否则返回 false——
+     * 防止 drain 中 deliver() 的 setOutbox 整表替换导致跨代游标错位（调用方重读重试）。
+     */
+    advanceOutbox(chatId: string, expected: OutboxEntry): boolean;
     clearOutbox(chatId: string): void;
     setUpdatesBuffer(value: string): void;
     setContextToken(chatId: string, token: string): void;

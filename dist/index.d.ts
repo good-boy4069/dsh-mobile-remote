@@ -18,6 +18,12 @@ export interface Config {
     statePath: string;
     /** P1：入站媒体收件根目录（'' 用默认 <workspace>/.wechat-inbox；越界自动回退默认并警告） */
     inboxDir: string;
+    /** P2：weixin_send 工具总开关（默认开；tools 服务缺失时静默降级） */
+    enableWeixinSendTool: boolean;
+    /** P2：未绑定会话完成通知目标（'' 关闭）；weixin_send 兜底目标 */
+    notifyChatId: string;
+    /** P2：未绑定会话 turn/end 时是否推完成通知（规则 B，默认关） */
+    notifyOnTurnEnd: boolean;
 }
 export declare const Config: z<Config>;
 interface StoredCredential {

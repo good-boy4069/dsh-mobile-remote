@@ -7,7 +7,7 @@
  */
 import type { ILinkClient } from './protocol.js';
 import { GatewayStateStore } from './state.js';
-import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider } from './contracts.js';
+import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider, WeixinToolTarget } from './contracts.js';
 import type { InboundMessage } from './types.js';
 export type { AgentHandle, GatewayConfig, GatewayHarness, GatewayLogger } from './contracts.js';
 export { isAllowedMessage } from './contracts.js';
@@ -22,6 +22,10 @@ export declare class WeixinGateway {
         logger: GatewayLogger;
         /** P1：媒体下载测试注入（默认走全局 fetch） */
         mediaFetchImpl?: typeof globalThis.fetch;
+        /** P2：weixin_send 工具句柄注入点（index.ts 持有，harness.setup 经它解引用） */
+        toolTarget?: {
+            current: WeixinToolTarget | undefined;
+        };
     });
     get aborted(): boolean;
     start(): Promise<void>;

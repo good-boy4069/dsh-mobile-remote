@@ -15,6 +15,8 @@ export interface DeliveryHarness {
 }
 /** 单条消息最大重试次数（防无限重试霸占 outbox） */
 export declare const MAX_SEND_RETRIES = 10;
+/** P2：通知直发重试上限（失败上抛，由工具/规则 B 定文案） */
+export declare const NOTIFY_MAX_RETRIES = 3;
 export interface DeliveryConfig {
     maxMessageChars: number;
     retryDelayMs: number;
@@ -32,6 +34,7 @@ export interface DeliveryDeps {
     setSentThroughSeq(chatId: string, seq: number): void;
 }
 export declare class Delivery {
+    #private;
     private readonly deps;
     constructor(deps: DeliveryDeps);
     /**
@@ -46,5 +49,10 @@ export declare class Delivery {
     /** 崩溃恢复：续发所有 chat 的 outbox（at-least-once） */
     drainStoredOutbox(): Promise<void>;
     drainOutbox(chatId: string): Promise<void>;
+    /**
+     * P2 通知直发通道（weixin_send 文本与规则 B 共用）：
+     * 先 drain 该 chat 的 outbox（防通知插在回复块之间），再直发；重试上限 3，失败上抛。
+     */
+    push(chatId: string, text: string): Promise<void>;
     sendWithRetry(chatId: string, text: string): Promise<void>;
 }

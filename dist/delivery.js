@@ -8,6 +8,8 @@ import { extractSendFileLines, filterMarkdown, splitText } from './text.js';
 import { sleep } from './contracts.js';
 /** 单条消息最大重试次数（防无限重试霸占 outbox） */
 export const MAX_SEND_RETRIES = 10;
+/** P2：通知直发重试上限（失败上抛，由工具/规则 B 定文案） */
+export const NOTIFY_MAX_RETRIES = 3;
 export class Delivery {
     deps;
     constructor(deps) {
@@ -75,7 +77,19 @@ export class Delivery {
             await this.drainOutbox(chatId);
         }
     }
+    /** P2：per-chat drain 重入互斥——并发 drain 串行化（后到者等先到者完成，不双发 chunk） */
+    #draining = new Map();
     async drainOutbox(chatId) {
+        const active = this.#draining.get(chatId);
+        if (active !== undefined) {
+            await active;
+            return;
+        }
+        const task = this.#drainLoop(chatId).finally(() => this.#draining.delete(chatId));
+        this.#draining.set(chatId, task);
+        await task;
+    }
+    async #drainLoop(chatId) {
         const { store, signal } = this.deps;
         while (true) {
             // P3-12：/stop 已清空 outbox 时立即停止（打断发送重试）
@@ -90,8 +104,35 @@ export class Delivery {
             await this.sendWithRetry(chatId, chunk);
             if (signal.aborted)
                 return;
-            store.advanceOutbox(chatId);
+            // P2：引用身份校验——entry 已被 deliver() 的 setOutbox 替换则重读重试，绝不跨代推进
+            if (!store.advanceOutbox(chatId, entry))
+                continue;
             await store.save();
+        }
+    }
+    /**
+     * P2 通知直发通道（weixin_send 文本与规则 B 共用）：
+     * 先 drain 该 chat 的 outbox（防通知插在回复块之间），再直发；重试上限 3，失败上抛。
+     */
+    async push(chatId, text) {
+        const { client, config, signal } = this.deps;
+        await this.drainOutbox(chatId);
+        let attempts = 0;
+        while (!signal.aborted) {
+            try {
+                await client.sendText(chatId, text, signal);
+                return;
+            }
+            catch (error) {
+                if (signal.aborted)
+                    return;
+                if (error instanceof ILinkError && !error.retryable)
+                    throw error;
+                attempts += 1;
+                if (attempts >= NOTIFY_MAX_RETRIES)
+                    throw error;
+                await sleep(config.retryDelayMs, signal);
+            }
         }
     }
     async sendWithRetry(chatId, text) {

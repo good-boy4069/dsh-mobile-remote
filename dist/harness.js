@@ -6,6 +6,7 @@
  *   - 模型安装：agentDefaultModel.currentSelection → setup(agentCtx) 内挂 agent/request 钩子
  */
 import { randomUUID } from 'node:crypto';
+import { registerWeixinSendTool } from './tools.js';
 /**
  * 自建 user message（dsh-weixin 同款铁律：宿主包必须 type-only import，运行时自足）。
  * 任何对 @deepseek-ai/* 宿主包的值 import 都会让插件在真实 profile 中加载崩溃
@@ -29,7 +30,7 @@ function textFromAssistantEvent(event) {
     return content.filter((block) => block.type === 'text').map((block) => block.text ?? '').join('');
 }
 export function createGatewayHarness(services) {
-    const { ctx, agents, sessions, agentDefaultModel, toSessionId, sessionQuery, fs } = services;
+    const { ctx, agents, sessions, agentDefaultModel, toSessionId, sessionQuery, fs, toolTarget, weixinToolEnabled } = services;
     const wrap = (agent, dispose) => ({
         sessionId: String(agent.session.id),
         get status() { return agent.status === 'running' ? 'running' : 'idle'; },
@@ -84,6 +85,15 @@ export function createGatewayHarness(services) {
                 ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
             };
         });
+        // P2：per-agent 注册 weixin_send（每次 create/resume 恰好一次；tools 缺失静默降级）
+        if (weixinToolEnabled) {
+            try {
+                registerWeixinSendTool(agentCtx, { target: () => toolTarget.current });
+            }
+            catch (error) {
+                ctx.logger?.error?.(`[mobile-remote-weixin] weixin_send 工具注册失败: ${String(error)}`);
+            }
+        }
     };
     const listenerMap = new Map();
     return {

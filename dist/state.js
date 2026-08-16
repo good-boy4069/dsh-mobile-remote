@@ -144,13 +144,18 @@ export class GatewayStateStore {
     setOutbox(chatId, chunks) {
         this.state.outbox[chatId] = { chunks, next: 0, createdAt: new Date().toISOString() };
     }
-    advanceOutbox(chatId) {
-        const entry = this.state.outbox[chatId];
-        if (entry === undefined)
-            return;
-        entry.next += 1;
-        if (entry.next >= entry.chunks.length)
+    /**
+     * 推进 outbox 游标（P2 引用身份校验）：entry 仍为当前才推进，否则返回 false——
+     * 防止 drain 中 deliver() 的 setOutbox 整表替换导致跨代游标错位（调用方重读重试）。
+     */
+    advanceOutbox(chatId, expected) {
+        const current = this.state.outbox[chatId];
+        if (current === undefined || current !== expected)
+            return false;
+        current.next += 1;
+        if (current.next >= current.chunks.length)
             delete this.state.outbox[chatId];
+        return true;
     }
     clearOutbox(chatId) { delete this.state.outbox[chatId]; }
     // ── 收敛的原子写入方法（红队 D-P0-1：gateway 不得直接 mutate state） ──

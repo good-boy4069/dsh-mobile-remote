@@ -7,7 +7,7 @@
  */
 import type { ILinkClient } from './protocol.js'
 import { GatewayStateStore } from './state.js'
-import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider } from './contracts.js'
+import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider, WeixinToolTarget } from './contracts.js'
 import type { AgentHandle } from './contracts.js'
 import { Delivery } from './delivery.js'
 import { ChatBindings } from './binding.js'
@@ -39,6 +39,10 @@ export class WeixinGateway {
   readonly #pipeline: Pipeline
   readonly #media: MediaService
   readonly #typingTickets = new Map<string, { ticket: string; nextFetchAt: number }>()
+  /** P2：本 turn 内 weixin_send 已推过的目标（规则 B 去重；onTurnEnd 处理末尾清空） */
+  readonly #pushedDuringTurn = new Set<string>()
+  /** P2：weixin_send 工具运行时句柄（构造时可用；dispose 时置回 undefined） */
+  readonly #toolTargetRef: { current: WeixinToolTarget | undefined }
 
   constructor(input: {
     client: ILinkClient
@@ -49,6 +53,8 @@ export class WeixinGateway {
     logger: GatewayLogger
     /** P1：媒体下载测试注入（默认走全局 fetch） */
     mediaFetchImpl?: typeof globalThis.fetch
+    /** P2：weixin_send 工具句柄注入点（index.ts 持有，harness.setup 经它解引用） */
+    toolTarget?: { current: WeixinToolTarget | undefined }
   }) {
     this.#client = input.client
     this.#store = input.store
@@ -56,6 +62,7 @@ export class WeixinGateway {
     this.#harness = input.harness
     this.#typing = input.typing
     this.#log = input.logger
+    this.#toolTargetRef = input.toolTarget ?? { current: undefined }
     // 恢复客户端上下文
     for (const [chatId, token] of Object.entries(this.#store.state.contextTokens)) {
       this.#client.setContextToken(chatId, token)
@@ -113,6 +120,18 @@ export class WeixinGateway {
       media: this.#media,
       typing: (chatId, userId) => this.#maybeTyping(chatId, userId, true),
     })
+    // P2：weixin_send 工具句柄（构造即回填；dispose 置 undefined；aborted 为动态 getter）
+    const self = this
+    this.#toolTargetRef.current = {
+      get aborted() { return self.#abort.signal.aborted },
+      chatIdOfSession: (sessionId) => this.#bindings.chatIdOfSession(sessionId),
+      notifyChatId: this.#config.notifyChatId,
+      push: (chatId, text) => this.#delivery.push(chatId, text),
+      sendFile: (chatId, filePath, caption) => this.#media.sendFile(chatId, filePath, caption),
+      notePushed: (chatId) => { this.#pushedDuringTurn.add(chatId) },
+      wasPushed: (chatId) => this.#pushedDuringTurn.has(chatId),
+      clearPushed: () => { this.#pushedDuringTurn.clear() },
+    }
   }
 
   get aborted(): boolean { return this.#abort.signal.aborted }
@@ -122,10 +141,16 @@ export class WeixinGateway {
     this.#disposeTurnEnd = this.#harness.onTurnEnd((agentSessionId) => {
       // W26：内存未命中回退持久化反向映射；快照配对（W29）
       const chatId = this.#bindings.chatIdOfSession(agentSessionId)
-      if (chatId === undefined) return
-      void this.#delivery.deliver(chatId, agentSessionId).catch((error) => {
-        if (!this.#abort.signal.aborted) this.#log.error(`投递失败(${chatId}): ${String(error)}`)
-      })
+      if (chatId !== undefined) {
+        // 规则 A：绑定会话——turn 输出已无条件投递，不补通知
+        void this.#delivery.deliver(chatId, agentSessionId)
+          .catch((error) => { if (!this.#abort.signal.aborted) this.#log.error(`投递失败(${chatId}): ${String(error)}`) })
+          .finally(() => this.#pushedDuringTurn.clear())
+        return
+      }
+      // 规则 B：未绑定会话 + notifyOnTurnEnd + notifyChatId → 完成通知（末尾清空去重集）
+      void this.#notifyCompletion(agentSessionId)
+        .catch((error) => { if (!this.#abort.signal.aborted) this.#log.error(`完成通知失败: ${String(error)}`) })
     })
     await this.#client.notifyStart()
     // 崩溃恢复：先 drain 本地队列（未处理的继续处理），再回游标接新（计划 M3）
@@ -140,8 +165,24 @@ export class WeixinGateway {
     this.#pipeline.startPolling()
   }
 
+  /** 规则 B：未绑定会话完成通知（pushedDuringTurn 去重 + 末尾清空；推送不产生 agent turn） */
+  async #notifyCompletion(agentSessionId: string): Promise<void> {
+    const { notifyChatId, notifyOnTurnEnd } = this.#config
+    try {
+      if (!notifyOnTurnEnd || notifyChatId === '') return
+      if (this.#pushedDuringTurn.has(notifyChatId)) return
+      const titles = await this.#harness.listSessionTitles().catch(() => [])
+      const title = titles.find((entry) => entry.sessionId === agentSessionId)?.title
+      const label = title === undefined || title === '' ? agentSessionId.slice(0, 8) : title
+      await this.#delivery.push(notifyChatId, `✅ 任务完成：会话「${label}」`)
+    } finally {
+      this.#pushedDuringTurn.clear()
+    }
+  }
+
   async dispose(): Promise<void> {
     this.#abort.abort()
+    this.#toolTargetRef.current = undefined
     await this.#client.notifyStop().catch(() => undefined)
     // B6/B12：等待 in-flight 处理 settle（未处理的 pendingQueue 保留，下次启动 drain 续处理）
     await this.#pipeline.flush()

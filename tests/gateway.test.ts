@@ -10,6 +10,7 @@ import {
 import { filterMarkdown, splitText, COMMAND_HELP } from '../src/text.js'
 import { ILinkClient } from '../src/protocol.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
+import type { WeixinToolTarget } from '../src/contracts.js'
 import type { InboundMessage } from '../src/types.js'
 
 interface FakeAgentHandle extends AgentHandle {
@@ -95,23 +96,29 @@ function makeGateway(harness: FakeHarness, sentTexts: string[], allowedUsers = [
 }
 
 /** 指定状态目录构建 gateway（模拟崩溃重启：同路径重新加载磁盘状态） */
-function makeGatewayAt(harness: FakeHarness, sentTexts: string[], dir: string, allowedUsers = ['u1'], allowedGroups: string[] = []) {
+function makeGatewayAt(
+  harness: FakeHarness, sentTexts: string[], dir: string, allowedUsers = ['u1'], allowedGroups: string[] = [],
+  notify: { chatId?: string; onTurnEnd?: boolean } = {},
+) {
   const statePath = path.join(dir, 'state.json')
   const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+  const toolTargetRef: { current: WeixinToolTarget | undefined } = { current: undefined }
   const gateway = new WeixinGateway({
     client: makeClient(sentTexts),
     store,
     harness,
+    toolTarget: toolTargetRef,
     config: {
       allowedUsers, allowedGroups, workspace: '/tmp/ws',
       maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 100, emptyPollDelayMs: 10,
       cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
       inboxDir: '', workspaceBaseSource: 'resolved',
+      notifyChatId: notify.chatId ?? '', notifyOnTurnEnd: notify.onTurnEnd ?? false,
     },
     typing: { getForUser: async () => undefined },
     logger: { info: () => {}, error: () => {} },
   })
-  return { gateway, store, dir }
+  return { gateway, store, dir, toolTargetRef }
 }
 
 function inbound(partial: Partial<InboundMessage>): InboundMessage {
@@ -555,5 +562,82 @@ describe('/send 命令（P1）', () => {
     expect(reply).toContain('/send 用法')
     expect(captured.uploadBodies).toHaveLength(0)
     rmSync(ws, { recursive: true, force: true })
+  })
+})
+
+describe('完成通知（P2 规则 A/B）', () => {
+  it('规则 A：绑定会话 turn 结束 → 正常投递，不补完成通知', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'notify-a-'))
+    const { gateway, store } = makeGatewayAt(harness, sent, dir, ['u1'], [], { chatId: 'n1', onTurnEnd: true })
+    store.state.chats['u1'] = 'sess-1'
+    store.state.agentChats['sess-1'] = 'u1'
+    await store.save()
+    harness.extracted.set('sess-1', '回复内容')
+    await gateway.start()
+    harness.turnEndListeners.forEach((listener) => listener('sess-1'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.some((text) => text === '回复内容')).toBe(true)
+    expect(sent.some((text) => text.includes('✅'))).toBe(false)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('规则 B：未绑定会话 + notifyChatId + notifyOnTurnEnd → 完成通知（带标题）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'notify-b-'))
+    const { gateway } = makeGatewayAt(harness, sent, dir, ['u1'], [], { chatId: 'n1', onTurnEnd: true })
+    harness.titles.push({ sessionId: 'sess-web', title: '我的任务', createdAt: 1 })
+    await gateway.start()
+    harness.turnEndListeners.forEach((listener) => listener('sess-web'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.some((text) => text.includes('✅ 任务完成：会话「我的任务」'))).toBe(true)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('规则 B：无标题回退 sessionId 前 8 位', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'notify-b2-'))
+    const { gateway } = makeGatewayAt(harness, sent, dir, ['u1'], [], { chatId: 'n1', onTurnEnd: true })
+    await gateway.start()
+    harness.turnEndListeners.forEach((listener) => listener('sess-websocket-123'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.some((text) => text.includes('会话「sess-web」'))).toBe(true)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('pushedDuringTurn 去重 + onTurnEnd 末尾清空', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'notify-d-'))
+    const { gateway, toolTargetRef } = makeGatewayAt(harness, sent, dir, ['u1'], [], { chatId: 'n1', onTurnEnd: true })
+    await gateway.start()
+    // 本 turn 内 weixin_send 已推过通知目标 → 规则 B 跳过
+    toolTargetRef.current!.notePushed('n1')
+    harness.turnEndListeners.forEach((listener) => listener('sess-x'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.some((text) => text.includes('✅'))).toBe(false)
+    // 生命周期：处理末尾清空
+    expect(toolTargetRef.current!.wasPushed('n1')).toBe(false)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('notifyOnTurnEnd=false → 未绑定会话也不通知', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'notify-off-'))
+    const { gateway } = makeGatewayAt(harness, sent, dir, ['u1'], [], { chatId: 'n1', onTurnEnd: false })
+    await gateway.start()
+    harness.turnEndListeners.forEach((listener) => listener('sess-x'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sent.some((text) => text.includes('✅'))).toBe(false)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
   })
 })

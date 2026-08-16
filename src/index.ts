@@ -21,6 +21,8 @@ import { createGatewayHarness } from './harness.js'
 import { createLoginRoute } from './web-route.js'
 import { GatewayStateStore, loadGatewayState } from './state.js'
 import { validateInboxDir } from './media.js'
+import { registerWeixinSendTool } from './tools.js'
+import type { WeixinToolTarget } from './contracts.js'
 import type { GatewayState } from './types.js'
 import { ILinkClient } from './protocol.js'
 import { DEFAULT_API_BASE } from './types.js'
@@ -44,6 +46,12 @@ export interface Config {
   statePath: string
   /** P1：入站媒体收件根目录（'' 用默认 <workspace>/.wechat-inbox；越界自动回退默认并警告） */
   inboxDir: string
+  /** P2：weixin_send 工具总开关（默认开；tools 服务缺失时静默降级） */
+  enableWeixinSendTool: boolean
+  /** P2：未绑定会话完成通知目标（'' 关闭）；weixin_send 兜底目标 */
+  notifyChatId: string
+  /** P2：未绑定会话 turn/end 时是否推完成通知（规则 B，默认关） */
+  notifyOnTurnEnd: boolean
 }
 
 export const Config: z<Config> = z.object({
@@ -61,6 +69,9 @@ export const Config: z<Config> = z.object({
   emptyPollDelayMs: z.number().min(10).default(250),
   statePath: z.string().default(''),
   inboxDir: z.string().default(''),
+  enableWeixinSendTool: z.boolean().default(true),
+  notifyChatId: z.string().default(''),
+  notifyOnTurnEnd: z.boolean().default(false),
 })
 
 interface StoredCredential {
@@ -160,6 +171,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   let gateway: WeixinGateway | undefined
   let activeCredential: StoredCredential | undefined
+  // P2：weixin_send 工具句柄（可变引用：harness.setup 与全局注册都经它解引用；gateway 构造回填）
+  const toolTargetRef: { current: WeixinToolTarget | undefined } = { current: undefined }
 
   const startGateway = async (): Promise<void> => {
     if (gateway !== undefined) return
@@ -213,6 +226,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       ctx, agents, sessions, agentDefaultModel, sessionQuery: ctx.sessionQuery,
       fs: ctx.get('fs') as Parameters<typeof createGatewayHarness>[0]['fs'],
       toSessionId: (value: string) => value as unknown as SessionId,
+      toolTarget: toolTargetRef,
+      weixinToolEnabled: config.enableWeixinSendTool,
     })
     const { workspace, source: workspaceBaseSource } = await resolveWorkspace(config, workspaceRegistry)
     // P1 R14：inboxDir 校验（基准链定死：realpath(workspace) 为唯一基准；越界回退默认并警告）
@@ -221,6 +236,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx.logger?.info?.(`[mobile-remote-weixin] 微信新会话默认工作区: ${workspace}（基准来源: ${workspaceBaseSource}；收件目录: ${inbox.dir}）`)
     gateway = new WeixinGateway({
       client, store, harness,
+      toolTarget: toolTargetRef,
       config: {
         allowedUsers, allowedGroups: config.allowedGroups, workspace,
         maxMessageChars: config.maxMessageChars,
@@ -228,6 +244,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         retryDelayMs: config.retryDelayMs, emptyPollDelayMs: config.emptyPollDelayMs,
         cdnBase: config.cdnBase, maxMediaBytes: config.maxMediaBytes,
         inboxDir: inbox.dir, workspaceBaseSource,
+        notifyChatId: config.notifyChatId, notifyOnTurnEnd: config.notifyOnTurnEnd,
       },
       typing: {
         getForUser: async (userId: string, contextToken?: string) => {
@@ -269,6 +286,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       await writeCredentialFallback(credentialFallbackPath, JSON.stringify(stored, null, 2))
     } catch (error) {
       ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据回退文件失败: ${String(error)}`)
+    }
+  }
+
+  // P2：notifyChatId 配置时全局注册 weixin_send（Web 未绑定会话可推到通知目标；tools 缺失静默降级）
+  if (config.enableWeixinSendTool && config.notifyChatId !== '') {
+    try {
+      const registered = registerWeixinSendTool(ctx, { target: () => toolTargetRef.current })
+      ctx.logger?.info?.(`[mobile-remote-weixin] weixin_send 工具${registered ? '已全局注册（notifyChatId 已配置）' : '未注册（tools 服务缺失，降级不影响其他功能）'}`)
+    } catch (error) {
+      ctx.logger?.error?.(`[mobile-remote-weixin] weixin_send 全局注册失败: ${String(error)}`)
     }
   }
 

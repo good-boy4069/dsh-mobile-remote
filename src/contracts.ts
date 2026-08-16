@@ -50,6 +50,10 @@ export interface GatewayConfig {
   inboxDir: string
   /** 校验基准来源（P3 健康面板上报）：registry 解析 / resolveWorkspace 结果 */
   workspaceBaseSource: 'registry' | 'resolved' | 'fs'
+  /** P2：未绑定会话完成通知目标（'' 关闭）；weixin_send 工具兜底目标 */
+  notifyChatId: string
+  /** P2：未绑定会话 turn/end 时是否推完成通知（规则 B） */
+  notifyOnTurnEnd: boolean
 }
 
 
@@ -114,6 +118,23 @@ export interface DeliveryHandle {
   drainOutbox(chatId: string): Promise<void>
   /** P1：出站文件发送（与 weixin_send.filePath 共用唯一校验函数）；永不 throw */
   sendFile(chatId: string, filePath: string): Promise<SendFileResult>
+  /** P2：通知直发通道（先 drain outbox 再直发；重试上限 3；失败上抛由调用方定文案） */
+  push(chatId: string, text: string): Promise<void>
+}
+
+// ── P2 主动通知 ──
+
+/** weixin_send 工具运行时句柄（gateway 提供；工具 execute 时经可变引用解引用） */
+export interface WeixinToolTarget {
+  readonly aborted: boolean
+  chatIdOfSession(sessionId: string): string | undefined
+  readonly notifyChatId: string
+  push(chatId: string, text: string): Promise<void>
+  sendFile(chatId: string, filePath: string, caption?: string): Promise<SendFileResult>
+  /** pushedDuringTurn：本 turn 内工具已推过的目标（规则 B 去重）；onTurnEnd 末尾清空 */
+  notePushed(chatId: string): void
+  wasPushed(chatId: string): boolean
+  clearPushed(): void
 }
 
 // ── P1 媒体 ──

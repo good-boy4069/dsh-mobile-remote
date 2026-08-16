@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentHandle as DshAgentHandle } from '@deepseek-ai/dsh-agent';
-import type { GatewayHarness } from './contracts.js';
+import type { GatewayHarness, WeixinToolTarget } from './contracts.js';
 export interface HarnessServices {
     ctx: Context;
     agentDefaultModel: {
@@ -49,5 +49,11 @@ export interface HarnessServices {
             } | null;
         }>>;
     };
+    /** P2：weixin_send 工具运行时句柄（gateway 启动后回填；工具 execute 时解引用） */
+    toolTarget: {
+        current: WeixinToolTarget | undefined;
+    };
+    /** P2：weixin_send 工具总开关（配置项，默认开） */
+    weixinToolEnabled: boolean;
 }
 export declare function createGatewayHarness(services: HarnessServices): GatewayHarness;

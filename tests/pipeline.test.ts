@@ -60,6 +60,7 @@ function baseConfig(): GatewayConfig {
     maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 80, emptyPollDelayMs: 5,
     cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
     inboxDir: '', workspaceBaseSource: 'resolved',
+    notifyChatId: '', notifyOnTurnEnd: false,
   }
 }
 

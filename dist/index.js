@@ -13,6 +13,7 @@ import { createGatewayHarness } from './harness.js';
 import { createLoginRoute } from './web-route.js';
 import { GatewayStateStore, loadGatewayState } from './state.js';
 import { validateInboxDir } from './media.js';
+import { registerWeixinSendTool } from './tools.js';
 import { ILinkClient } from './protocol.js';
 import { DEFAULT_API_BASE } from './types.js';
 export const name = 'mobile-remote-weixin';
@@ -32,6 +33,9 @@ export const Config = z.object({
     emptyPollDelayMs: z.number().min(10).default(250),
     statePath: z.string().default(''),
     inboxDir: z.string().default(''),
+    enableWeixinSendTool: z.boolean().default(true),
+    notifyChatId: z.string().default(''),
+    notifyOnTurnEnd: z.boolean().default(false),
 });
 /**
  * 解析微信新会话的默认工作区（用户需求：自动选 dsh 当前工作区）。
@@ -110,6 +114,8 @@ export async function apply(ctx, config) {
     const credentialRef = 'MOBILE_REMOTE_WEIXIN_ACCOUNT'; // C3：POSIX shell 标识符（冒号/连字符会被凭据服务拒绝）
     let gateway;
     let activeCredential;
+    // P2：weixin_send 工具句柄（可变引用：harness.setup 与全局注册都经它解引用；gateway 构造回填）
+    const toolTargetRef = { current: undefined };
     const startGateway = async () => {
         if (gateway !== undefined)
             return;
@@ -169,6 +175,8 @@ export async function apply(ctx, config) {
             ctx, agents, sessions, agentDefaultModel, sessionQuery: ctx.sessionQuery,
             fs: ctx.get('fs'),
             toSessionId: (value) => value,
+            toolTarget: toolTargetRef,
+            weixinToolEnabled: config.enableWeixinSendTool,
         });
         const { workspace, source: workspaceBaseSource } = await resolveWorkspace(config, workspaceRegistry);
         // P1 R14：inboxDir 校验（基准链定死：realpath(workspace) 为唯一基准；越界回退默认并警告）
@@ -178,6 +186,7 @@ export async function apply(ctx, config) {
         ctx.logger?.info?.(`[mobile-remote-weixin] 微信新会话默认工作区: ${workspace}（基准来源: ${workspaceBaseSource}；收件目录: ${inbox.dir}）`);
         gateway = new WeixinGateway({
             client, store, harness,
+            toolTarget: toolTargetRef,
             config: {
                 allowedUsers, allowedGroups: config.allowedGroups, workspace,
                 maxMessageChars: config.maxMessageChars,
@@ -185,6 +194,7 @@ export async function apply(ctx, config) {
                 retryDelayMs: config.retryDelayMs, emptyPollDelayMs: config.emptyPollDelayMs,
                 cdnBase: config.cdnBase, maxMediaBytes: config.maxMediaBytes,
                 inboxDir: inbox.dir, workspaceBaseSource,
+                notifyChatId: config.notifyChatId, notifyOnTurnEnd: config.notifyOnTurnEnd,
             },
             typing: {
                 getForUser: async (userId, contextToken) => {
@@ -234,6 +244,16 @@ export async function apply(ctx, config) {
             ctx.logger?.error?.(`[mobile-remote-weixin] 保存凭据回退文件失败: ${String(error)}`);
         }
     };
+    // P2：notifyChatId 配置时全局注册 weixin_send（Web 未绑定会话可推到通知目标；tools 缺失静默降级）
+    if (config.enableWeixinSendTool && config.notifyChatId !== '') {
+        try {
+            const registered = registerWeixinSendTool(ctx, { target: () => toolTargetRef.current });
+            ctx.logger?.info?.(`[mobile-remote-weixin] weixin_send 工具${registered ? '已全局注册（notifyChatId 已配置）' : '未注册（tools 服务缺失，降级不影响其他功能）'}`);
+        }
+        catch (error) {
+            ctx.logger?.error?.(`[mobile-remote-weixin] weixin_send 全局注册失败: ${String(error)}`);
+        }
+    }
     // 登录路由（loopback-only）
     const loginRoute = createLoginRoute({
         apiBase: config.apiBase,

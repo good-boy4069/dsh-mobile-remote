@@ -136,7 +136,9 @@ export class ILinkClient {
     }
     #assertSuccess(result, operation) {
         if ((result.ret ?? 0) !== 0 || (result.errcode ?? 0) !== 0) {
-            throw new ILinkError(`${operation} 失败 (ret=${result.ret ?? 0}, errcode=${result.errcode ?? 0}): ${result.errmsg ?? '未知错误'}`, true);
+            // serverCode 供调用方识别 -14（会话令牌过期）等特征错误（P2 文案定稿）
+            const code = result.errcode ?? result.ret ?? 0;
+            throw new ILinkError(`${operation} 失败 (ret=${result.ret ?? 0}, errcode=${result.errcode ?? 0}): ${result.errmsg ?? '未知错误'}`, true, String(code));
         }
     }
     // ── 消息收发 ──
