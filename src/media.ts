@@ -187,7 +187,9 @@ export async function downloadMedia(item: WireItem, opts: DownloadMediaOptions):
     try {
       ciphertext = await fetchBody(primaryUrl)
     } catch (error) {
-      // 运行期 4xx/网络失败 → encrypt_query_param 回退重取一次（计划 R2 增强）
+      // 运行期 4xx/5xx → encrypt_query_param 回退重取一次（R2）；
+      // 大小上限/超时/abort/网络错误等非 HTTP 失败不回退（回退只解决 URL 过期问题）
+      if (!(error instanceof CdnHttpError)) throw error
       if (fallbackParam === undefined || fallbackParam === '' || opts.signal.aborted) throw error
       ciphertext = await fetchBody(buildCdnDownloadUrl(opts.cdnBase, fallbackParam))
     }

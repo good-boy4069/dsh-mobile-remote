@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -450,5 +450,110 @@ describe('命令清单自动补发（每 chat 一次，持久化防重发）', (
     expect(sent).toContain('无法识别语音消息')
     expect(sent).toContain(COMMAND_HELP)
     expect(store.isHelpSent('u1')).toBe(true)
+  })
+})
+
+describe('/send 命令（P1）', () => {
+  interface Captured {
+    uploadBodies: Array<Record<string, unknown>>
+    cdnPosts: number
+    messages: Array<{ msg: { item_list: Array<Record<string, any>> } }>
+  }
+
+  function mediaClient(captured: Captured): ILinkClient {
+    return new ILinkClient({
+      token: 't',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('getupdates')) return new Response(JSON.stringify({ ret: 0, msgs: [] }), { status: 200 })
+        if (url.includes('/ilink/bot/getuploadurl')) {
+          captured.uploadBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+          return new Response(JSON.stringify({ ret: 0, upload_full_url: 'https://cdn.example.com/up/1' }), { status: 200 })
+        }
+        if (url === 'https://cdn.example.com/up/1') {
+          captured.cdnPosts += 1
+          return new Response(null, { status: 200, headers: { 'x-encrypted-param': 'param-x' } })
+        }
+        if (url.includes('sendmessage')) {
+          captured.messages.push(JSON.parse(String(init?.body)) as { msg: { item_list: Array<Record<string, any>> } })
+          return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+      }) as typeof fetch,
+    })
+  }
+
+  function makeMediaGateway(harness: FakeHarness, workspace: string, captured: Captured) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'send-cmd-'))
+    const statePath = path.join(dir, 'state.json')
+    const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+    const gateway = new WeixinGateway({
+      client: mediaClient(captured),
+      store,
+      harness,
+      config: {
+        allowedUsers: ['u1'], allowedGroups: [], workspace,
+        maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 100, emptyPollDelayMs: 10,
+        cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 1024 * 1024,
+        inboxDir: '', workspaceBaseSource: 'resolved',
+      },
+      typing: { getForUser: async () => undefined },
+      logger: { info: () => {}, error: () => {} },
+    })
+    return { gateway, store, dir }
+  }
+
+  it('成功：媒体消息（无 caption）+ 成功回执（文件名与大小）', async () => {
+    const ws = mkdtempSync(path.join(tmpdir(), 'send-ws-'))
+    const target = path.join(ws, 'send-me.txt')
+    writeFileSync(target, 'hello-file') // 10 字节
+    const harness = makeHarness()
+    const captured: Captured = { uploadBodies: [], cdnPosts: 0, messages: [] }
+    const { gateway } = makeMediaGateway(harness, ws, captured)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: `/send ${target}` }))
+    // 上传请求体
+    expect(captured.uploadBodies).toHaveLength(1)
+    expect(captured.uploadBodies[0]).toMatchObject({ media_type: 3, to_user_id: 'u1', rawsize: 10, filesize: 16, no_need_thumb: true })
+    expect(captured.cdnPosts).toBe(1)
+    // 媒体消息：wire type=4、file_name、len=明文长度字符串
+    const mediaMsg = captured.messages.find((m) => m.msg.item_list[0]?.type === 4)
+    expect(mediaMsg).toBeDefined()
+    expect(mediaMsg!.msg.item_list[0]!.file_item!.file_name).toBe('send-me.txt')
+    expect(mediaMsg!.msg.item_list[0]!.file_item!.len).toBe('10')
+    // 成功回执
+    const reply = captured.messages.map((m) => m.msg.item_list[0]?.text_item?.text ?? '').join('\n')
+    expect(reply).toContain('已发送: send-me.txt')
+    expect(reply).toContain('10 B')
+    rmSync(ws, { recursive: true, force: true })
+  })
+
+  it('越界路径：明确错误（不含内部路径细节泄露）', async () => {
+    const ws = mkdtempSync(path.join(tmpdir(), 'send-ws-'))
+    const outside = mkdtempSync(path.join(tmpdir(), 'send-out-'))
+    const target = path.join(outside, 'secret.txt')
+    writeFileSync(target, 'x')
+    const harness = makeHarness()
+    const captured: Captured = { uploadBodies: [], cdnPosts: 0, messages: [] }
+    const { gateway } = makeMediaGateway(harness, ws, captured)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: `/send ${target}` }))
+    const reply = captured.messages.map((m) => m.msg.item_list[0]?.text_item?.text ?? '').join('\n')
+    expect(reply).toContain('发送失败')
+    expect(reply).toContain('不在允许范围')
+    expect(captured.uploadBodies).toHaveLength(0)
+    expect(captured.cdnPosts).toBe(0)
+    rmSync(ws, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+
+  it('无参数：用法提示', async () => {
+    const ws = mkdtempSync(path.join(tmpdir(), 'send-ws-'))
+    const harness = makeHarness()
+    const captured: Captured = { uploadBodies: [], cdnPosts: 0, messages: [] }
+    const { gateway } = makeMediaGateway(harness, ws, captured)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/send' }))
+    const reply = captured.messages.map((m) => m.msg.item_list[0]?.text_item?.text ?? '').join('\n')
+    expect(reply).toContain('/send 用法')
+    expect(captured.uploadBodies).toHaveLength(0)
+    rmSync(ws, { recursive: true, force: true })
   })
 })
