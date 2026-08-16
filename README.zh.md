@@ -1,4 +1,4 @@
-# @dsh-mobile-remote/dsh-mobile-remote
+# dsh-mobile-remote
 
 [English](README.md) | 中文
 

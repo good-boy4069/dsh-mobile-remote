@@ -1,4 +1,4 @@
-# @dsh-mobile-remote/dsh-mobile-remote
+# dsh-mobile-remote
 
 **Your phone's WeChat becomes the remote control for your DeepSeek Harness agent.**
 
@@ -26,7 +26,7 @@ Compared with other dsh WeChat bridges (`dsh-weixin`, `dsh-chatnode-wechat`, `ds
 
 ```bash
 # 1. Install the plugin into the web profile
-npx @deepseek-ai/dsh plugin --profile web add @dsh-mobile-remote/dsh-mobile-remote
+npx @deepseek-ai/dsh plugin --profile web add dsh-mobile-remote
 
 # 2. Start (or restart) dsh web
 dsh web

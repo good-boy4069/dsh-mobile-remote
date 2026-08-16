@@ -1,6 +1,6 @@
 - insert:
     - id: mobile-remote-weixin
-      name: '@dsh-mobile-remote/dsh-mobile-remote'
+      name: 'dsh-mobile-remote'
       config:
         # 红队B P1 修复：tokenEnv 必须是「要读的环境变量名」的字面量，
         # 而非该变量的值——否则 process.env[config.tokenEnv] 二次间接查找永远落空（env 覆盖静默失效）

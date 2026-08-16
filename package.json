@@ -1,5 +1,5 @@
 {
-  "name": "@dsh-mobile-remote/dsh-mobile-remote",
+  "name": "dsh-mobile-remote",
   "version": "0.1.0",
   "description": "DeepSeek Harness WeChat remote-control plugin: control your dsh agent from WeChat (iLink long-polling, fully outbound, works over any network)",
   "license": "MIT",

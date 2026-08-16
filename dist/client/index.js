@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-mobile-remote/dsh-mobile-remote",
+  id: "dsh-mobile-remote",
   factory: (require) => {
     const inject = ['slots'];
     function apply(_ctx) {}
