@@ -7,7 +7,7 @@ import {
   WeixinGateway, isAllowedMessage,
   type AgentHandle, type GatewayHarness,
 } from '../src/gateway.js'
-import { filterMarkdown, splitText, COMMAND_HELP } from '../src/text.js'
+import { filterMarkdown, sortSessions, splitText, COMMAND_HELP } from '../src/text.js'
 import { ILinkClient } from '../src/protocol.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
 import type { GatewayHealth, WeixinToolTarget } from '../src/contracts.js'
@@ -750,5 +750,126 @@ describe('健康上报（P3）', () => {
     expect(gateway.healthSnapshot()).toMatchObject({ boundChatCount: 1, outboxChatCount: 1, pendingCount: 1 })
     await gateway.dispose()
     rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('多会话管理（P4）', () => {
+  it('sortSessions：createdAt 倒序 + sessionId 升序 tie-break 一致性', () => {
+    const input = [
+      { sessionId: 's-b', title: 'B', createdAt: 3 },
+      { sessionId: 's-c', title: 'C', createdAt: 5 },
+      { sessionId: 's-a', title: 'A', createdAt: 3 },
+    ]
+    expect(sortSessions(input).map((s) => s.sessionId)).toEqual(['s-c', 's-a', 's-b'])
+    // 输入不被原地修改
+    expect(input[0]!.sessionId).toBe('s-b')
+  })
+
+  it('/sessions 空列表 → 明确文案', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/sessions' }))
+    expect(sent.some((t) => t.includes('当前没有会话记录'))).toBe(true)
+  })
+
+  it('/sessions 列表 + 当前绑定 ⭐', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '你好' }))
+    const currentSessionId = store.getChatSession('u1')!
+    harness.titles.push(
+      { sessionId: currentSessionId, title: '当前会话', createdAt: 3 },
+      { sessionId: 'other-1', title: '其他会话', createdAt: 2 },
+    )
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/sessions' }))
+    const reply = sent.find((t) => t.includes('会话列表'))!
+    expect(reply).toContain('1. 当前会话 ⭐')
+    expect(reply).toContain('2. 其他会话')
+    expect(reply).toContain('/switch <编号>')
+  })
+
+  it('/switch N：编号命中（/sessions 同序）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push(
+      { sessionId: 'sB', title: 'Beta', createdAt: 5 },
+      { sessionId: 'sA', title: 'Alpha', createdAt: 3 },
+      { sessionId: 'sC', title: 'Gamma', createdAt: 3 },
+    )
+    harness.live.set('sA', makeHandle('sA'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/switch 2' }))
+    // tie-break：sA 在 sC 前 → 编号 2 = sA
+    expect(store.state.chats['u1']).toBe('sA')
+    expect(sent.some((t) => t.includes('已切换到会话「Alpha」'))).toBe(true)
+  })
+
+  it('/switch N：编号越界回退标题匹配', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 's99', title: '99', createdAt: 1 })
+    harness.live.set('s99', makeHandle('s99'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/switch 99' }))
+    // 只有 1 个会话：编号 99 越界 → 回退标题匹配「99」
+    expect(store.state.chats['u1']).toBe('s99')
+    expect(sent.some((t) => t.includes('已切换到会话「99」'))).toBe(true)
+  })
+
+  it('标题为纯数字且编号有效时编号优先（歧义文档化）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push(
+      { sessionId: 'sAlpha', title: 'Alpha', createdAt: 2 },
+      { sessionId: 'sOne', title: '1', createdAt: 1 },
+    )
+    harness.live.set('sAlpha', makeHandle('sAlpha'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/switch 1' }))
+    // 编号 1 = Alpha（编号优先）；标题为「1」的会话未被选中
+    expect(store.state.chats['u1']).toBe('sAlpha')
+    expect(sent.some((t) => t.includes('已切换到会话「Alpha」'))).toBe(true)
+  })
+
+  it('/切换聊天窗口：N 恒按标题匹配（不参与编号）', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push(
+      { sessionId: 'sAlpha', title: 'Alpha', createdAt: 2 },
+      { sessionId: 'sThree', title: '3', createdAt: 1 },
+    )
+    harness.live.set('sThree', makeHandle('sThree'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：3' }))
+    expect(store.state.chats['u1']).toBe('sThree')
+    expect(sent.some((t) => t.includes('已切换到会话「3」'))).toBe(true)
+  })
+
+  it('/status：追加会话标识与工作区；无活跃会话提示 /sessions', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway } = makeGateway(harness, sent)
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/status' }))
+    expect(sent.some((t) => t.includes('当前没有活跃会话') && t.includes('/sessions'))).toBe(true)
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '你好' }))
+    await gateway.processForTest(inbound({ dedupeKey: 'm3', text: '/status' }))
+    const statusReply = sent.find((t) => t.includes('当前会话状态'))!
+    expect(statusReply).toContain('会话: ')
+    expect(statusReply).toContain('工作区: /tmp/ws')
+  })
+
+  it('switchToSession 与 switchByTitle 对齐：幂等短路一致', async () => {
+    const harness = makeHarness()
+    const sent: string[] = []
+    const { gateway, store } = makeGateway(harness, sent)
+    harness.titles.push({ sessionId: 'sX', title: 'X 会话', createdAt: 1 })
+    harness.live.set('sX', makeHandle('sX'))
+    await gateway.processForTest(inbound({ dedupeKey: 'm1', text: '/切换聊天窗口：X 会话' }))
+    // 再次经编号路径切到同一会话 → 幂等短路
+    await gateway.processForTest(inbound({ dedupeKey: 'm2', text: '/switch 1' }))
+    expect(store.state.chats['u1']).toBe('sX')
+    expect(sent.some((t) => t.includes('已在该会话'))).toBe(true)
   })
 })

@@ -5,7 +5,7 @@
  *   - 未识别命令：只作为普通消息进 agent（白名单外命令不触发任何工具执行）
  */
 import type { ChatBindingsHandle, CommandRouterHandle, GatewayHarness, SendFileResult } from './contracts.js'
-import { COMMAND_HELP, formatBytes } from './text.js'
+import { COMMAND_HELP, formatBytes, sortSessions } from './text.js'
 
 export interface CommandConfig {
   workspace: string
@@ -41,10 +41,40 @@ export class CommandRouter implements CommandRouterHandle {
 
     switch (command) {
       case '/status': {
+        // P4：追加会话标题（sessionId 前 8）+ 工作区；无活跃会话提示 /sessions
         const state = this.deps.bindings.getState(chatId)
-        await this.deps.reply(chatId, state === undefined
-          ? '当前没有活跃会话。'
-          : `当前会话状态: ${state.handle.status === 'running' ? '运行中' : '空闲'}`)
+        if (state === undefined) {
+          await this.deps.reply(chatId, '当前没有活跃会话。用 /sessions 查看历史会话并切换。')
+          return
+        }
+        const sessionId = this.deps.bindings.currentSessionId(chatId) ?? state.handle.sessionId
+        await this.deps.reply(chatId, [
+          `当前会话状态: ${state.handle.status === 'running' ? '运行中' : '空闲'}（会话: ${sessionId.slice(0, 8)}）`,
+          `工作区: ${this.deps.config.workspace}`,
+        ].join('\n'))
+        return
+      }
+      case '/sessions': {
+        // P4：最近 10 个会话（createdAt 倒序 + sessionId 升序 tie-break），当前绑定 ⭐
+        let sessions
+        try {
+          sessions = sortSessions(await this.deps.harness.listSessionTitles())
+        } catch {
+          await this.deps.reply(chatId, '查询会话失败，请稍后重试。')
+          return
+        }
+        if (sessions.length === 0) {
+          await this.deps.reply(chatId, '当前没有会话记录。')
+          return
+        }
+        const current = this.deps.bindings.currentSessionId(chatId)
+        const lines = sessions.slice(0, 10).map((session, index) =>
+          `${index + 1}. ${session.title ?? '（未命名）'}${session.sessionId === current ? ' ⭐' : ''}`)
+        await this.deps.reply(chatId, [
+          `会话列表（最近 ${Math.min(sessions.length, 10)} 个）：`,
+          ...lines,
+          '用 /switch <编号> 或 /切换聊天窗口：<标题> 切换。',
+        ].join('\n'))
         return
       }
       case '/new': {
@@ -132,22 +162,51 @@ export class CommandRouter implements CommandRouterHandle {
   }
 
   /** /切换聊天窗口 与 /switch：解析标题（统一 P3-4），校验后委托绑定服务 */
+  /**
+   * P4 两命令语义分离（定死）：
+   *   - /切换聊天窗口：X  恒按标题匹配（不参与编号，标题恰为纯数字也可直达）
+   *   - /switch X         纯数字先按编号（/sessions 同序）；编号越界或无编号列表回退标题匹配
+   */
   async #switch(chatId: string, rawText: string): Promise<void> {
-    // 取命令词后全部剩余文本为标题，原样保留冒号/空白/emoji
+    // 取命令词后全部剩余文本，原样保留冒号/空白/emoji
     const trimmed = rawText.trim()
     const sepIndex = trimmed.search(/\s|：|:/)
-    const title = sepIndex === -1 ? '' : trimmed.slice(sepIndex).replace(/^[\s：:]+/, '').trim()
-    if (title === '') {
-      await this.deps.reply(chatId, '用法：/切换聊天窗口：<会话标题>（或 /switch <标题>）')
+    const arg = sepIndex === -1 ? '' : trimmed.slice(sepIndex).replace(/^[\s：:]+/, '').trim()
+    if (arg === '') {
+      await this.deps.reply(chatId, '用法：/switch <编号或标题> 或 /切换聊天窗口：<会话标题>')
       return
     }
-    if (Array.from(title).length > 256) {
+    if (Array.from(arg).length > 256) {
       await this.deps.reply(chatId, '标题过长（上限 256 字符）')
       return
     }
-    // 慢操作反馈（W22）
+    const isFullWidth = trimmed.startsWith('/切换聊天窗口')
+    if (!isFullWidth && /^\d+$/.test(arg)) {
+      // /switch N：编号路径（编号越界/无列表 → 回退标题匹配；标题恰为数字的会话用 /切换聊天窗口：N 直达）
+      let sessions: Array<{ sessionId: string; title: string | undefined; createdAt: number }>
+      try {
+        sessions = sortSessions(await this.deps.harness.listSessionTitles())
+      } catch {
+        sessions = []
+      }
+      const index = Number(arg) - 1
+      if (sessions.length > 0 && index >= 0 && index < sessions.length) {
+        const target = sessions[index]!
+        await this.deps.typing(chatId, chatId)
+        const result = await this.deps.bindings.switchToSession(chatId, target.sessionId, target.title ?? undefined)
+        if (result.takeoverNoticeTo !== undefined) await this.deps.drainOutbox(result.takeoverNoticeTo)
+        await this.deps.reply(chatId, result.reply)
+        return
+      }
+      // 编号越界或无编号列表：回退标题匹配
+      const fallback = await this.deps.bindings.switchByTitle(chatId, arg)
+      if (fallback.takeoverNoticeTo !== undefined) await this.deps.drainOutbox(fallback.takeoverNoticeTo)
+      await this.deps.reply(chatId, fallback.reply)
+      return
+    }
+    // 标题匹配（/切换聊天窗口 恒走这里；/switch 非纯数字也走这里）
     await this.deps.typing(chatId, chatId)
-    const result = await this.deps.bindings.switchByTitle(chatId, title)
+    const result = await this.deps.bindings.switchByTitle(chatId, arg)
     // W15：接管提示经 outbox at-least-once 补投（锁外执行，不阻塞后续绑定）
     if (result.takeoverNoticeTo !== undefined) await this.deps.drainOutbox(result.takeoverNoticeTo)
     await this.deps.reply(chatId, result.reply)

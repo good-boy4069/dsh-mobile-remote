@@ -30,5 +30,10 @@ export declare class ChatBindings {
      * 返回结构化结果；发送与 typing 由调用方（command-router）负责。
      */
     switchByTitle(chatId: string, title: string): Promise<SwitchChatResult>;
+    /**
+     * P4：按 sessionId 直接切换（/switch N 编号命中路径；与 switchByTitle 共用同一核心）：
+     * 幂等短路 → attach/resume（先验证后变更）→ maxEventSeq → 锁内 applySwitchBinding → 原子落盘。
+     */
+    switchToSession(chatId: string, targetSessionId: string, displayTitle?: string): Promise<SwitchChatResult>;
     dispose(): Promise<void>;
 }

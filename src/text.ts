@@ -60,6 +60,25 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+// ── P4 多会话 ──
+
+export interface SessionListEntry {
+  sessionId: string
+  title: string | undefined
+  createdAt: number
+}
+
+/**
+ * 会话排序纯函数（唯一实现，三处共用：/sessions 编号、/switch N 编号、binding 最近列表）：
+ * createdAt 倒序，sessionId 升序 tie-break（防同时间戳乱序；排序一致性测试锁死）。
+ */
+export function sortSessions(list: SessionListEntry[]): SessionListEntry[] {
+  return [...list].sort((a, b) => {
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
+    return a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0
+  })
+}
+
 /**
  * 固定命令清单（插件写死，不消耗模型）：
  * 每个 chat 首次互动后自动补发一次（state.helpSent 持久化防重发）；/help 可随时手动召唤。

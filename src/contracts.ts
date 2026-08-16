@@ -104,6 +104,8 @@ export interface ChatBindingsHandle {
   stopChat(chatId: string): Promise<string>
   /** /切换聊天窗口：查目录匹配 → attach/resume → 锁内切换绑定 */
   switchByTitle(chatId: string, title: string): Promise<SwitchChatResult>
+  /** P4：按 sessionId 直接切换（/switch N 编号命中路径；复用 applySwitchBinding 核心） */
+  switchToSession(chatId: string, targetSessionId: string, displayTitle?: string): Promise<SwitchChatResult>
   dispose(): Promise<void>
 }
 

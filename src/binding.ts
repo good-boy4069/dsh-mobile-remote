@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { GatewayStateStore, applySwitchBinding, selfHealBindings } from './state.js'
-import { normalizeTitle } from './text.js'
+import { normalizeTitle, sortSessions } from './text.js'
 import type { AgentHandle, ChatState, GatewayHarness, GatewayLogger, SwitchChatResult } from './contracts.js'
 
 export interface BindingConfig {
@@ -145,7 +145,7 @@ export class ChatBindings {
     let matches = titled.filter((session) => normalizeTitle(session.title!) === normalized)
     if (matches.length === 0) matches = titled.filter((session) => normalizeTitle(session.title!).includes(normalized))
     if (matches.length === 0) {
-      const recent = [...sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5)
+      const recent = sortSessions(sessions).slice(0, 5)
       const recentLines = recent.map((session) => `- ${session.title ?? '（未命名）'}`).join('\n')
       return { reply: `没找到标题为「${title}」的会话。最近会话：\n${recentLines || '（无）'}` }
     }
@@ -154,36 +154,48 @@ export class ChatBindings {
       return { reply: `找到 ${matches.length} 个匹配的会话：\n${lines}\n请输入更完整的标题。` }
     }
     const target = matches[0]!
+    // 命中唯一会话后走 switchToSession 统一路径（先验证后变更 + 锁内切换，W24/W23/W27）
+    return this.switchToSession(chatId, target.sessionId, target.title ?? undefined)
+  }
+
+  /**
+   * P4：按 sessionId 直接切换（/switch N 编号命中路径；与 switchByTitle 共用同一核心）：
+   * 幂等短路 → attach/resume（先验证后变更）→ maxEventSeq → 锁内 applySwitchBinding → 原子落盘。
+   */
+  async switchToSession(chatId: string, targetSessionId: string, displayTitle?: string): Promise<SwitchChatResult> {
+    const { store, harness } = this.deps
+    const currentSessionId = store.state.chats[chatId]
     // W12/W28：幂等短路（先于任何副作用）
-    if (currentSessionId === target.sessionId) {
+    if (currentSessionId === targetSessionId) {
       return { reply: '已在该会话，无需切换。' }
     }
     // W24：先验证后变更——attach/resume 成功才动绑定；独立路径不复用 chat() 的 fallback（P3-3）
-    let handle = harness.getLiveAgent(target.sessionId)
+    let handle = harness.getLiveAgent(targetSessionId)
     if (handle === undefined) {
       try {
-        handle = await harness.resumeAgent(target.sessionId)
+        handle = await harness.resumeAgent(targetSessionId)
       } catch (error) {
         const detail = error instanceof Error ? error.message.slice(0, 120) : String(error)
         return { reply: `无法接入该会话：${detail}` }
       }
     }
     // D-P0-3/B9：maxEventSeq 移出锁且失败不吞错为 0（0 会重投整段历史）——用目标会话既有进度兜底
-    const maxSeq = await handle.maxEventSeq().catch(() => store.getSentSeq(target.sessionId))
+    const maxSeq = await handle.maxEventSeq().catch(() => store.getSentSeq(targetSessionId))
     // W23/W27：绑定变更在全局互斥内完成（applySwitchBinding 同步 + 内存同步 + 单次 save 原子落盘）
     const takeoverNoticeTo = await this.#withBindingLock(async () => {
       selfHealBindings(store) // B10：先自修撕裂，再变更
-      const notice = applySwitchBinding(store, { chatId, targetSessionId: target.sessionId })
+      const notice = applySwitchBinding(store, { chatId, targetSessionId })
       // 内存同步
       const oldState = this.#chats.get(chatId)
       if (oldState !== undefined) this.#agentChats.delete(oldState.handle.sessionId)
-      this.#agentChats.set(target.sessionId, chatId)
+      this.#agentChats.set(targetSessionId, chatId)
       this.#chats.set(chatId, { handle, sentThroughSeq: maxSeq, processing: Promise.resolve() })
       await store.save()
       return notice
     })
-    this.deps.log.info(`绑定: chat=${chatId} → session=${target.sessionId}（接管=${takeoverNoticeTo ?? '无'}）`)
-    return { reply: `已切换到会话「${target.title}」。`, takeoverNoticeTo }
+    this.deps.log.info(`绑定: chat=${chatId} → session=${targetSessionId}（接管=${takeoverNoticeTo ?? '无'}）`)
+    const label = displayTitle ?? targetSessionId.slice(0, 8)
+    return { reply: `已切换到会话「${label}」。`, takeoverNoticeTo }
   }
 
   async dispose(): Promise<void> {
