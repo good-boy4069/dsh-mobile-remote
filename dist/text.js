@@ -73,18 +73,20 @@ export function sortSessions(list) {
 /**
  * 固定命令清单（插件写死，不消耗模型）：
  * 每个 chat 首次互动后自动补发一次（state.helpSent 持久化防重发）；/help 可随时手动召唤。
- * 只列真正生效的命令，不宣传 P3/P4 占位项。
+ * 只列真正生效的命令，不宣传占位项（P5 增补 /sessions 与 /send）。
  */
 export const COMMAND_HELP = [
     '📋 可用命令（斜杠开头）：',
-    '/status 查看会话状态',
+    '/status 查看会话状态与工作区',
     '/new 开启新会话',
     '/stop 停止当前任务',
     '/reply <文本> 追问当前会话',
+    '/sessions 列出最近会话',
+    '/switch <编号或标题> 切换会话',
+    '/切换聊天窗口：<标题> 切换会话',
+    '/send <文件路径> 发文件到微信',
     '/ls [路径] 查看目录',
     '/workspace 查看当前工作区',
-    '/switch <标题> 切换会话',
-    '/切换聊天窗口：<标题> 切换会话',
     '/help 再次显示本清单',
 ].join('\n');
 //# sourceMappingURL=text.js.map

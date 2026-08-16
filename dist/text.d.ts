@@ -33,6 +33,6 @@ export declare function sortSessions(list: SessionListEntry[]): SessionListEntry
 /**
  * 固定命令清单（插件写死，不消耗模型）：
  * 每个 chat 首次互动后自动补发一次（state.helpSent 持久化防重发）；/help 可随时手动召唤。
- * 只列真正生效的命令，不宣传 P3/P4 占位项。
+ * 只列真正生效的命令，不宣传占位项（P5 增补 /sessions 与 /send）。
  */
 export declare const COMMAND_HELP: string;
