@@ -8,7 +8,7 @@
 import { type ILinkClient } from './protocol.js';
 import { GatewayStateStore } from './state.js';
 import type { InboundMessage } from './types.js';
-import type { ChatBindingsHandle, CommandRouterHandle, DeliveryHandle, GatewayConfig, GatewayHarness, GatewayLogger, MediaHandle } from './contracts.js';
+import type { ChatBindingsHandle, CommandRouterHandle, DeliveryHandle, GatewayConfig, GatewayHarness, GatewayLogger, MediaHandle, PipelineActivity } from './contracts.js';
 /** 全局处理限额器并发上限（R7/R13：单批洪泛时跨 chat 处理并发 ≤8；pollLoop 永不接触槽位） */
 export declare const MAX_PROCESSING = 8;
 /** 待处理队列软上限（仅作 poll 节奏节流；队列+游标已原子落盘，不丢消息） */
@@ -25,6 +25,8 @@ export interface PipelineDeps {
     delivery: DeliveryHandle;
     media: MediaHandle;
     typing(chatId: string, userId: string): Promise<void>;
+    /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询） */
+    onActivity?(activity: PipelineActivity): void;
 }
 export declare class Pipeline {
     #private;

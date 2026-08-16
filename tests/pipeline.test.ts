@@ -79,6 +79,7 @@ function makePipeline(options: {
   media?: FakeMedia
   poll?: () => InboundMessage[]
   config?: Partial<GatewayConfig>
+  onActivity?: (activity: 'poll-ok' | 'poll-error' | 'inbound') => void
 } = {}): HarnessState {
   const dir = mkdtempSync(path.join(tmpdir(), 'pl-'))
   const statePath = path.join(dir, 'state.json')
@@ -132,6 +133,7 @@ function makePipeline(options: {
     },
     media,
     typing: async () => {},
+    ...(options.onActivity === undefined ? {} : { onActivity: options.onActivity }),
   })
   return { pipeline, store, ac, followups, sent, media, pollTimes, dir }
 }
@@ -273,5 +275,23 @@ describe('并发与背压（R7/R13）', () => {
     await waitUntil(() => pollTimes.length >= 2)
     expect(pollTimes[1]! - pollTimes[0]!).toBeGreaterThanOrEqual(60)
     await waitUntil(() => followups.length === 150, 5000)
+  })
+})
+
+describe('活动上报护栏（P3）', () => {
+  it('onActivity 抛错不影响轮询（护栏 + 只记日志）', async () => {
+    let served = false
+    const { pipeline, ac, pollTimes } = makePipeline({
+      onActivity: () => { throw new Error('健康上报崩溃') },
+      poll: () => {
+        if (!served) { served = true; return [inbound({ dedupeKey: 'm1', chatId: 'ca', items: [IMAGE] })] }
+        return []
+      },
+    })
+    pipeline.startPolling()
+    await waitUntil(() => pollTimes.length >= 3)
+    expect(pollTimes.length).toBeGreaterThanOrEqual(3)
+    ac.abort()
+    await pipeline.flush()
   })
 })

@@ -1,6 +1,23 @@
 import { getLoginSession, pollLoginSession, startLoginSession, submitVerifyCode, } from './login.js';
 const MAX_BODY_BYTES = 8 * 1024;
 const BACKGROUND_POLL_INTERVAL_MS = 2_000;
+/** P3：/health 字段白名单（防御式：即使上游多塞字段也逐一挑出，绝不透传内部标识） */
+const HEALTH_FIELDS = [
+    'running', 'startedAt', 'lastPollAt', 'lastInboundAt', 'consecutivePollErrors',
+    'boundChatCount', 'outboxChatCount', 'pendingCount', 'credential', 'toolsAvailable',
+    'workspaceBaseSource', 'startFailure',
+];
+export function sanitizeHealth(value) {
+    const source = (typeof value === 'object' && value !== null ? value : {});
+    const result = {};
+    for (const field of HEALTH_FIELDS) {
+        if (source[field] !== undefined)
+            result[field] = source[field];
+    }
+    if (typeof result.credential !== 'object' || result.credential === null)
+        result.credential = { hasToken: false };
+    return result;
+}
 function isLoopback(address) {
     if (address === undefined)
         return false;
@@ -143,6 +160,12 @@ export function createLoginRoute(options) {
                     send(response, result.ok ? 200 : 400, result);
                     return;
                 }
+                if (pathname === `${apiPrefix}/health` && request.method === 'GET') {
+                    // P3：健康端点（loopback 强制在上方统一校验；no-store 由 send 保证）
+                    const health = options.getHealth?.() ?? { running: false };
+                    send(response, 200, sanitizeHealth(health));
+                    return;
+                }
                 if (pathname === loginPath && request.method === 'GET') {
                     const html = loginPageHtml(options);
                     response.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' });
@@ -161,6 +184,7 @@ function loginPageHtml(options) {
     const statusPath = '/mobile-remote-weixin/status';
     const verifyPath = '/mobile-remote-weixin/verify';
     const startPath = '/mobile-remote-weixin/start';
+    const healthPath = '/mobile-remote-weixin/health';
     const tokenEnvValue = process.env[options.tokenEnv] ?? '';
     return `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -170,17 +194,29 @@ function loginPageHtml(options) {
 img.qr{width:220px;height:220px;background:#fff;border-radius:8px;margin:12px auto;display:block}
 input[type=text]{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #444;background:#000;color:#eee;margin:8px 0}
 button{width:100%;padding:10px;border-radius:8px;border:none;background:#2b6cb0;color:#fff;cursor:pointer;margin:6px 0}
-a{color:#7cb3ff;word-break:break-all}</style></head><body>
-<div class="card"><h2>微信扫码登录</h2><p id="msg">正在发起登录…</p><div id="qrbox"></div>
+a{color:#7cb3ff;word-break:break-all}
+.bar{padding:10px;border-radius:8px;margin-bottom:12px;font-weight:600}
+.bar.ok{background:#0c3a1d;color:#7ee2a8;border:1px solid #1d6b3c}
+.bar.warn{background:#3a320c;color:#f2e07e;border:1px solid #6b611d}
+.bar.bad{background:#3a0c0c;color:#f29b9b;border:1px solid #6b1d1d}
+</style></head><body>
+<div class="card"><h2>微信扫码登录</h2>
+<div id="healthbar" class="bar" style="display:none"></div>
+<p id="msg">正在发起登录…</p><div id="qrbox"></div>
 <div id="codebox" style="display:none"><p>手机微信显示数字验证码后，输入以下框：</p><input type="text" id="code" placeholder="4-8 位数字"><button onclick="submitCode()">提交验证码</button></div>
 <p id="link" style="display:none"><a id="linkA" target="_blank" rel="noopener">二维码无法显示？点此打开链接</a></p>
 <button id="restart" style="display:none" onclick="location.reload()">重新开始</button>
 </div>
 <script>
-const S={start:${jsLiteral(startPath)},status:${jsLiteral(statusPath)},verify:${jsLiteral(verifyPath)},token:${jsLiteral(tokenEnvValue)}}
+const S={start:${jsLiteral(startPath)},status:${jsLiteral(statusPath)},verify:${jsLiteral(verifyPath)},health:${jsLiteral(healthPath)},token:${jsLiteral(tokenEnvValue)}}
 let sessionKey=null, timer=null, lastQr=''
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return r.json()}
 function showQr(url){if(!url||url===lastQr)return;lastQr=url;const box=document.getElementById('qrbox');box.innerHTML='';const img=document.createElement('img');img.className='qr';img.src=url;img.alt='微信登录二维码';box.appendChild(img);const linkA=document.getElementById('linkA');linkA.href=url;document.getElementById('link').style.display=''}
+function renderHealth(h){const bar=document.getElementById('healthbar');bar.style.display='';bar.className='bar';bar.textContent='';
+if(h.running){bar.classList.add('ok');bar.textContent='✅ 微信网关运行中（绑定 '+h.boundChatCount+' 个聊天窗口）'}
+else if(h.credential&&!h.credential.hasToken){bar.classList.add('warn');bar.textContent='⚠️ 未配置凭据——请在下方扫码登录'}
+else{bar.classList.add('bad');bar.textContent='❌ 网关未启动：'+(h.startFailure||'未知原因')}}
+async function refreshHealth(){try{renderHealth(await fetch(S.health).then(x=>x.json()))}catch(e){}}
 async function start(){const r=await post(S.start,{token:S.token||undefined});sessionKey=r.sessionKey;document.getElementById('msg').textContent='正在获取二维码…';await poll()}
 async function poll(){const r=await fetch(S.status+'?sessionKey='+encodeURIComponent(sessionKey)).then(x=>x.json())
 const msg=document.getElementById('msg');msg.textContent=r.message||''
@@ -189,8 +225,10 @@ if(r.needsCode){document.getElementById('codebox').style.display='';return}
 if(r.done){clearInterval(timer);msg.textContent=r.ok?'✅ 登录成功，可关闭本页。':'❌ '+r.message;document.getElementById('restart').style.display='';return}
 }
 async function submitCode(){const code=document.getElementById('code').value.trim();document.getElementById('codebox').style.display='none';const r=await post(S.verify,{sessionKey,code});document.getElementById('msg').textContent=r.message||''}
+refreshHealth()
 start().catch(e=>{document.getElementById('msg').textContent='发起登录失败: '+String(e)})
 timer=setInterval(poll,2000)
+setInterval(refreshHealth,3000)
 </script></body></html>`;
 }
 //# sourceMappingURL=web-route.js.map

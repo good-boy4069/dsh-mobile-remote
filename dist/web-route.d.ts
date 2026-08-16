@@ -10,6 +10,8 @@
  *   GET  /mobile-remote-weixin/login   完整登录页
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { GatewayHealth } from './contracts.js';
+export declare function sanitizeHealth(value: unknown): GatewayHealth;
 interface LoginRouteOptions {
     apiBase: string;
     tokenEnv: string;
@@ -20,6 +22,8 @@ interface LoginRouteOptions {
         apiBase: string;
         userId: string;
     }) => Promise<void>;
+    /** P3：健康快照（可选；缺省时 /health 返回未启动占位） */
+    getHealth?: () => GatewayHealth;
 }
 export declare function createLoginRoute(options: LoginRouteOptions): {
     kind: 'prefix';

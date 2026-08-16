@@ -17,6 +17,7 @@ import type {
   GatewayHarness,
   GatewayLogger,
   MediaHandle,
+  PipelineActivity,
 } from './contracts.js'
 import { Semaphore, isAllowedMessage, sleep } from './contracts.js'
 
@@ -37,6 +38,8 @@ export interface PipelineDeps {
   delivery: DeliveryHandle
   media: MediaHandle
   typing(chatId: string, userId: string): Promise<void>
+  /** P3：活动上报（可选；异常经独立 try/catch 护栏，绝不影响轮询） */
+  onActivity?(activity: PipelineActivity): void
 }
 
 export class Pipeline {
@@ -98,6 +101,7 @@ export class Pipeline {
           }
           store.setUpdatesBuffer(client.updatesBuffer)
           await store.save() // ①+③ 原子绑定：队列与游标同一次落盘
+          if (fresh.length > 0) this.#reportActivity('inbound')
           // P1：只 spawn 不 await——pollLoop 永不因下载/处理时长停摆（限额器在 #handleMessage 内）
           for (const message of fresh) {
             void this.#processOne(message).catch((error) => {
@@ -111,8 +115,10 @@ export class Pipeline {
         } else {
           await sleep(config.emptyPollDelayMs, signal)
         }
+        this.#reportActivity('poll-ok')
       } catch (error) {
         if (signal.aborted) return
+        this.#reportActivity('poll-error')
         if (error instanceof ILinkError && !error.retryable) {
           // P4-15：认证/参数类错误重试无意义，但轮询必须继续（token 可能被重新扫码修复）
           log.error(`轮询失败（不可重试）: ${String(error)}`)
@@ -122,6 +128,17 @@ export class Pipeline {
         log.error(`轮询失败: ${String(error)}`)
         await sleep(config.retryDelayMs, signal)
       }
+    }
+  }
+
+  /** P3：活动上报护栏——独立 try/catch，异常只记日志绝不影响轮询 */
+  #reportActivity(activity: PipelineActivity): void {
+    try {
+      this.deps.onActivity?.(activity)
+    } catch (error) {
+      try {
+        this.deps.log.error(`活动上报异常（忽略）: ${String(error)}`)
+      } catch { /* 日志也坏了就彻底放弃 */ }
     }
   }
 

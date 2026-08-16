@@ -122,6 +122,30 @@ export interface DeliveryHandle {
   push(chatId: string, text: string): Promise<void>
 }
 
+// ── P3 健康面板 ──
+
+/**
+ * 插件作用域健康快照（index.ts 持有，与 gateway 存在性无关；P3 起点即设计如此）。
+ * 白名单字段：绝不含 chatId/sessionId/sentSeq/savedAt 等内部标识。
+ */
+export interface GatewayHealth {
+  running: boolean
+  startedAt: number | undefined
+  lastPollAt: number | undefined
+  lastInboundAt: number | undefined
+  consecutivePollErrors: number
+  boundChatCount: number
+  outboxChatCount: number
+  pendingCount: number
+  credential: { hasToken: boolean }
+  toolsAvailable: boolean
+  workspaceBaseSource: 'registry' | 'resolved' | 'fs' | undefined
+  startFailure: string | undefined
+}
+
+/** pipeline 活动上报类型（poll 成功/失败计数、消息时间戳） */
+export type PipelineActivity = 'poll-ok' | 'poll-error' | 'inbound'
+
 // ── P2 主动通知 ──
 
 /** weixin_send 工具运行时句柄（gateway 提供；工具 execute 时经可变引用解引用） */

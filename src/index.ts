@@ -22,7 +22,8 @@ import { createLoginRoute } from './web-route.js'
 import { GatewayStateStore, loadGatewayState } from './state.js'
 import { validateInboxDir } from './media.js'
 import { registerWeixinSendTool } from './tools.js'
-import type { WeixinToolTarget } from './contracts.js'
+import { FileLogger, defaultLogPath } from './file-logger.js'
+import type { GatewayHealth, WeixinToolTarget } from './contracts.js'
 import type { GatewayState } from './types.js'
 import { ILinkClient } from './protocol.js'
 import { DEFAULT_API_BASE } from './types.js'
@@ -52,6 +53,8 @@ export interface Config {
   notifyChatId: string
   /** P2：未绑定会话 turn/end 时是否推完成通知（规则 B，默认关） */
   notifyOnTurnEnd: boolean
+  /** P3：日志目录（'' 默认与 state 文件同目录，gateway.log 1MB 轮转） */
+  logDir: string
 }
 
 export const Config: z<Config> = z.object({
@@ -72,6 +75,7 @@ export const Config: z<Config> = z.object({
   enableWeixinSendTool: z.boolean().default(true),
   notifyChatId: z.string().default(''),
   notifyOnTurnEnd: z.boolean().default(false),
+  logDir: z.string().default(''),
 })
 
 interface StoredCredential {
@@ -152,6 +156,26 @@ export async function writeCredentialFallback(filePath: string, value: string): 
   await rename(tmp, filePath)
 }
 
+/** P3：网关启动失败五分支原因（health.startFailure 文案；测试逐分支断言） */
+export type StartFailureKind = 'no-credential' | 'empty-allowlist' | 'corrupt-state' | 'client-construction' | 'start-throw'
+
+export function startFailureReason(kind: StartFailureKind, detail?: string): string {
+  const suffix = detail === undefined || detail === '' ? '' : `（${detail}）`
+  switch (kind) {
+    case 'no-credential':
+      // 文案必须含扫码地址（登录页入口）
+      return `未配置微信凭据——请在本机浏览器打开 /mobile-remote-weixin/login 扫码登录${suffix}`
+    case 'empty-allowlist':
+      return `白名单为空，网关不启动（防止任何人使用 bot）${suffix}`
+    case 'corrupt-state':
+      return `状态文件损坏，已备份并重建${suffix}`
+    case 'client-construction':
+      return `微信客户端构造失败${suffix}`
+    case 'start-throw':
+      return `网关启动失败${suffix}`
+  }
+}
+
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const credentials = ctx.get('credentials') as CredentialService | undefined
   const sessions = ctx.get('sessions') as { flush(session: unknown): Promise<boolean> } | undefined
@@ -173,9 +197,34 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   let activeCredential: StoredCredential | undefined
   // P2：weixin_send 工具句柄（可变引用：harness.setup 与全局注册都经它解引用；gateway 构造回填）
   const toolTargetRef: { current: WeixinToolTarget | undefined } = { current: undefined }
+  // P3：插件作用域健康快照（与 gateway 存在性无关；白名单字段，绝不含内部标识）
+  const health: GatewayHealth = {
+    running: false,
+    startedAt: undefined,
+    lastPollAt: undefined,
+    lastInboundAt: undefined,
+    consecutivePollErrors: 0,
+    boundChatCount: 0,
+    outboxChatCount: 0,
+    pendingCount: 0,
+    credential: { hasToken: false },
+    toolsAvailable: ctx.get('tools') !== undefined,
+    workspaceBaseSource: undefined,
+    startFailure: undefined,
+  }
+  // P3：文件日志（目录默认与 state 同目录；logDir 可覆盖；tee 到 ctx.logger）
+  const logPath = config.logDir.trim() === '' ? defaultLogPath(statePath) : path.join(config.logDir, 'gateway.log')
+  const fileLogger = new FileLogger({
+    filePath: logPath,
+    tee: {
+      info: (message) => ctx.logger?.info?.(`[mobile-remote-weixin] ${message}`),
+      error: (message) => ctx.logger?.error?.(`[mobile-remote-weixin] ${message}`),
+    },
+  })
 
   const startGateway = async (): Promise<void> => {
     if (gateway !== undefined) return
+    health.startFailure = undefined
     const environmentToken = process.env[config.tokenEnv]?.trim()
     let credential = activeCredential
     if (credential === undefined && credentials !== undefined) {
@@ -189,8 +238,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       credential = await readCredentialFallback(credentialFallbackPath)
     }
     const token = environmentToken || credential?.token
+    health.credential.hasToken = token !== undefined && token !== ''
     if (token === undefined || token === '') {
-      ctx.logger?.error?.('[mobile-remote-weixin] 未配置凭据，网关未启动——请在本机浏览器打开 /mobile-remote-weixin/login 重新扫码登录')
+      // 分支 1/5：无凭据（文案含扫码地址）
+      const reason = startFailureReason('no-credential')
+      health.startFailure = reason
+      ctx.logger?.error?.(`[mobile-remote-weixin] ${reason}`)
       return
     }
     const allowedUsers = config.allowedUsers.length > 0
@@ -199,23 +252,38 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         ? []
         : [credential.userId]
     if (allowedUsers.length === 0) {
-      ctx.logger?.warn?.('[mobile-remote-weixin] 白名单为空，网关不启动（防止任何人使用 bot）')
+      // 分支 2/5：白名单空
+      const reason = startFailureReason('empty-allowlist')
+      health.startFailure = reason
+      ctx.logger?.warn?.(`[mobile-remote-weixin] ${reason}`)
       return
     }
     activeCredential = credential
 
-    const client = new ILinkClient({
-      token,
-      accountId: credential?.accountId,
-      apiBase: credential?.apiBase || config.apiBase,
-      cdnBase: config.cdnBase,
-    })
+    let client: ILinkClient
+    try {
+      client = new ILinkClient({
+        token,
+        accountId: credential?.accountId,
+        apiBase: credential?.apiBase || config.apiBase,
+        cdnBase: config.cdnBase,
+      })
+    } catch (error) {
+      // 分支 4/5：client 构造失败
+      const reason = startFailureReason('client-construction', error instanceof Error ? error.message.slice(0, 200) : String(error))
+      health.startFailure = reason
+      ctx.logger?.error?.(`[mobile-remote-weixin] ${reason}`)
+      return
+    }
     // D-P0-2：状态损坏不杀插件——备份原文件后以空状态重建（绝不静默失效）
     let initialState: GatewayState
     try {
       initialState = loadGatewayState(statePath)
     } catch (error) {
-      ctx.logger?.error?.(`[mobile-remote-weixin] 状态文件损坏，已备份并重建: ${String(error)}`)
+      // 分支 3/5：状态损坏重建（重建后继续启动，startFailure 记录事件）
+      const reason = startFailureReason('corrupt-state', error instanceof Error ? error.message.slice(0, 200) : String(error))
+      health.startFailure = reason
+      ctx.logger?.error?.(`[mobile-remote-weixin] ${reason}`)
       try {
         renameSync(statePath, `${statePath}.corrupt-${Date.now()}`)
       } catch { /* 备份失败也不阻断 */ }
@@ -230,6 +298,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       weixinToolEnabled: config.enableWeixinSendTool,
     })
     const { workspace, source: workspaceBaseSource } = await resolveWorkspace(config, workspaceRegistry)
+    health.workspaceBaseSource = workspaceBaseSource
     // P1 R14：inboxDir 校验（基准链定死：realpath(workspace) 为唯一基准；越界回退默认并警告）
     const inbox = await validateInboxDir(config.inboxDir, workspace, path.join(workspace, '.wechat-inbox'))
     if (inbox.warning !== undefined) ctx.logger?.warn?.(`[mobile-remote-weixin] ${inbox.warning}`)
@@ -237,6 +306,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     gateway = new WeixinGateway({
       client, store, harness,
       toolTarget: toolTargetRef,
+      health,
       config: {
         allowedUsers, allowedGroups: config.allowedGroups, workspace,
         maxMessageChars: config.maxMessageChars,
@@ -253,16 +323,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         },
       },
       logger: {
-        info: (message) => ctx.logger?.info?.(`[mobile-remote-weixin] ${message}`),
-        error: (message) => ctx.logger?.error?.(`[mobile-remote-weixin] ${message}`),
+        info: (message) => fileLogger.info(message),
+        error: (message) => fileLogger.error(message),
       },
     })
     try {
       await gateway.start()
       ctx.logger?.info?.('[mobile-remote-weixin] 网关已启动')
     } catch (error) {
-      // 启动失败：置回 undefined 让后续扫码/重载可重试；否则网关永远半死不活（静默失效事故同款模式）
-      ctx.logger?.error?.(`[mobile-remote-weixin] 网关启动失败: ${String(error)}`)
+      // 分支 5/5：start 抛错（置回 undefined 让后续扫码/重载可重试）
+      const reason = startFailureReason('start-throw', error instanceof Error ? error.message.slice(0, 200) : String(error))
+      health.startFailure = reason
+      ctx.logger?.error?.(`[mobile-remote-weixin] ${reason}`)
       await gateway.dispose().catch(() => undefined)
       gateway = undefined
     }
@@ -299,12 +371,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
   }
 
-  // 登录路由（loopback-only）
+  // 登录路由（loopback-only；P3 附健康端点 + 登录页状态条）
   const loginRoute = createLoginRoute({
     apiBase: config.apiBase,
     tokenEnv: config.tokenEnv,
     onCredential: () => startGateway(),
     saveCredential,
+    getHealth: () => {
+      // 实时计数每次请求时从 gateway 读（health 基础字段 + 计数合并，白名单无内部标识）
+      const snapshot = gateway?.healthSnapshot()
+      return {
+        ...health,
+        boundChatCount: snapshot?.boundChatCount ?? 0,
+        outboxChatCount: snapshot?.outboxChatCount ?? 0,
+        pendingCount: snapshot?.pendingCount ?? 0,
+      }
+    },
   })
   const disposeLoginRoute = webServer.register(loginRoute)
 
@@ -322,5 +404,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     disposeLoginRoute()
     loginRoute.dispose() // 停掉登录后台轮询循环
     await gateway?.dispose() // 红队 C#10：等待 notifyStop 送达，防热重载残留在线状态
+    fileLogger.dispose()
   }, 'mobile-remote-weixin: lifecycle')
 }

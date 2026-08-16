@@ -7,7 +7,7 @@
  */
 import type { ILinkClient } from './protocol.js';
 import { GatewayStateStore } from './state.js';
-import type { GatewayConfig, GatewayHarness, GatewayLogger, TypingTicketProvider, WeixinToolTarget } from './contracts.js';
+import type { GatewayConfig, GatewayHarness, GatewayHealth, GatewayLogger, TypingTicketProvider, WeixinToolTarget } from './contracts.js';
 import type { InboundMessage } from './types.js';
 export type { AgentHandle, GatewayConfig, GatewayHarness, GatewayLogger } from './contracts.js';
 export { isAllowedMessage } from './contracts.js';
@@ -26,10 +26,18 @@ export declare class WeixinGateway {
         toolTarget?: {
             current: WeixinToolTarget | undefined;
         };
+        /** P3：健康快照载体（可选；缺省时活动上报为 no-op） */
+        health?: GatewayHealth;
     });
     get aborted(): boolean;
     start(): Promise<void>;
     dispose(): Promise<void>;
     /** @internal 测试入口：直接处理一条消息（跳过轮询层） */
     processForTest(message: InboundMessage): Promise<void>;
+    /** P3：实时计数快照（/health 端点每次请求时读取；不含任何内部标识） */
+    healthSnapshot(): {
+        boundChatCount: number;
+        outboxChatCount: number;
+        pendingCount: number;
+    };
 }

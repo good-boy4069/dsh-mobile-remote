@@ -24,6 +24,8 @@ export interface Config {
     notifyChatId: string;
     /** P2：未绑定会话 turn/end 时是否推完成通知（规则 B，默认关） */
     notifyOnTurnEnd: boolean;
+    /** P3：日志目录（'' 默认与 state 文件同目录，gateway.log 1MB 轮转） */
+    logDir: string;
 }
 export declare const Config: z<Config>;
 interface StoredCredential {
@@ -40,5 +42,8 @@ interface StoredCredential {
 export declare function readCredentialFallback(filePath: string): Promise<StoredCredential | undefined>;
 /** 原子写入（tmp + rename）且 0600，与 state.ts 同款持久化纪律 */
 export declare function writeCredentialFallback(filePath: string, value: string): Promise<void>;
+/** P3：网关启动失败五分支原因（health.startFailure 文案；测试逐分支断言） */
+export type StartFailureKind = 'no-credential' | 'empty-allowlist' | 'corrupt-state' | 'client-construction' | 'start-throw';
+export declare function startFailureReason(kind: StartFailureKind, detail?: string): string;
 export declare function apply(ctx: Context, config: Config): Promise<void>;
 export {};

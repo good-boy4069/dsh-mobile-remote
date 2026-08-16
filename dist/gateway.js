@@ -26,6 +26,8 @@ export class WeixinGateway {
     #pushedDuringTurn = new Set();
     /** P2：weixin_send 工具运行时句柄（构造时可用；dispose 时置回 undefined） */
     #toolTargetRef;
+    /** P3：插件作用域健康对象（index.ts 持有；本类只写 running/活动字段） */
+    #health;
     constructor(input) {
         this.#client = input.client;
         this.#store = input.store;
@@ -33,6 +35,7 @@ export class WeixinGateway {
         this.#harness = input.harness;
         this.#typing = input.typing;
         this.#log = input.logger;
+        this.#health = input.health;
         this.#toolTargetRef = input.toolTarget ?? { current: undefined };
         // 恢复客户端上下文
         for (const [chatId, token] of Object.entries(this.#store.state.contextTokens)) {
@@ -91,6 +94,7 @@ export class WeixinGateway {
             delivery: this.#delivery,
             media: this.#media,
             typing: (chatId, userId) => this.#maybeTyping(chatId, userId, true),
+            onActivity: (activity) => this.#recordActivity(activity),
         });
         // P2：weixin_send 工具句柄（构造即回填；dispose 置 undefined；aborted 为动态 getter）
         const self = this;
@@ -107,6 +111,8 @@ export class WeixinGateway {
     }
     get aborted() { return this.#abort.signal.aborted; }
     async start() {
+        if (this.#health !== undefined)
+            this.#health.startedAt = Date.now();
         this.#client.updatesBuffer = this.#store.state.updatesBuffer;
         this.#disposeTurnEnd = this.#harness.onTurnEnd((agentSessionId) => {
             // W26：内存未命中回退持久化反向映射；快照配对（W29）
@@ -135,6 +141,8 @@ export class WeixinGateway {
         }
         await this.#delivery.drainStoredOutbox();
         this.#pipeline.startPolling();
+        if (this.#health !== undefined)
+            this.#health.running = true;
     }
     /** 规则 B：未绑定会话完成通知（pushedDuringTurn 去重 + 末尾清空；推送不产生 agent turn） */
     async #notifyCompletion(agentSessionId) {
@@ -156,6 +164,8 @@ export class WeixinGateway {
     async dispose() {
         this.#abort.abort();
         this.#toolTargetRef.current = undefined;
+        if (this.#health !== undefined)
+            this.#health.running = false;
         await this.#client.notifyStop().catch(() => undefined);
         // B6/B12：等待 in-flight 处理 settle（未处理的 pendingQueue 保留，下次启动 drain 续处理）
         await this.#pipeline.flush();
@@ -166,6 +176,34 @@ export class WeixinGateway {
     /** @internal 测试入口：直接处理一条消息（跳过轮询层） */
     async processForTest(message) {
         await this.#pipeline.processForTest(message);
+    }
+    /** P3：健康快照的活动字段（护栏：上报异常只记日志） */
+    #recordActivity(activity) {
+        try {
+            if (this.#health === undefined)
+                return;
+            this.#health.lastPollAt = Date.now();
+            if (activity === 'poll-ok')
+                this.#health.consecutivePollErrors = 0;
+            if (activity === 'poll-error')
+                this.#health.consecutivePollErrors += 1;
+            if (activity === 'inbound')
+                this.#health.lastInboundAt = Date.now();
+        }
+        catch (error) {
+            try {
+                this.#log.error(`健康上报异常（忽略）: ${String(error)}`);
+            }
+            catch { /* 忽略 */ }
+        }
+    }
+    /** P3：实时计数快照（/health 端点每次请求时读取；不含任何内部标识） */
+    healthSnapshot() {
+        return {
+            boundChatCount: Object.keys(this.#store.state.chats).length,
+            outboxChatCount: Object.keys(this.#store.state.outbox).length,
+            pendingCount: this.#store.state.pendingQueue.length,
+        };
     }
     /** /help 已展示清单：落盘 helpSent 标记（不发送，防与 pipeline 自动补发重复） */
     async #markHelpShown(chatId) {

@@ -10,7 +10,7 @@ import {
 import { filterMarkdown, splitText, COMMAND_HELP } from '../src/text.js'
 import { ILinkClient } from '../src/protocol.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
-import type { WeixinToolTarget } from '../src/contracts.js'
+import type { GatewayHealth, WeixinToolTarget } from '../src/contracts.js'
 import type { InboundMessage } from '../src/types.js'
 
 interface FakeAgentHandle extends AgentHandle {
@@ -637,6 +637,117 @@ describe('完成通知（P2 规则 A/B）', () => {
     harness.turnEndListeners.forEach((listener) => listener('sess-x'))
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(sent.some((text) => text.includes('✅'))).toBe(false)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('健康上报（P3）', () => {
+  function makeHealthClient(options: { messageOnce?: boolean; failPoll?: boolean }) {
+    let served = false
+    return new ILinkClient({
+      token: 't',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('getupdates')) {
+          if (options.failPoll === true) throw new Error('网络中断')
+          if (options.messageOnce === true && !served) {
+            served = true
+            return new Response(JSON.stringify({
+              ret: 0,
+              msgs: [{ message_id: 1, from_user_id: 'u1', message_type: 1, message_state: 2, item_list: [{ type: 1, text_item: { text: '健康测试' } }] }],
+            }), { status: 200 })
+          }
+          return new Response(JSON.stringify({ ret: 0, msgs: [] }), { status: 200 })
+        }
+        if (url.includes('sendmessage')) return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+        return new Response(JSON.stringify({ ret: 0 }), { status: 200 })
+      }) as typeof fetch,
+    })
+  }
+
+  function makeHealthGateway(client: ILinkClient, health: GatewayHealth) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'health-'))
+    const statePath = path.join(dir, 'state.json')
+    const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+    const gateway = new WeixinGateway({
+      client, store,
+      harness: makeHarness(),
+      health,
+      config: {
+        allowedUsers: ['u1'], allowedGroups: [], workspace: '/tmp/ws',
+        maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 50, emptyPollDelayMs: 10,
+        cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
+        inboxDir: '', workspaceBaseSource: 'resolved',
+        notifyChatId: '', notifyOnTurnEnd: false,
+      },
+      typing: { getForUser: async () => undefined },
+      logger: { info: () => {}, error: () => {} },
+    })
+    return { gateway, store, dir }
+  }
+
+  it('start 后 running=true、startedAt 有值；入站消息上报 lastInboundAt；轮询错误计数', async () => {
+    const health: GatewayHealth = {
+      running: false, startedAt: undefined, lastPollAt: undefined, lastInboundAt: undefined,
+      consecutivePollErrors: 0, boundChatCount: 0, outboxChatCount: 0, pendingCount: 0,
+      credential: { hasToken: true }, toolsAvailable: true, workspaceBaseSource: undefined, startFailure: undefined,
+    }
+    const { gateway, dir } = makeHealthGateway(makeHealthClient({ messageOnce: true }), health)
+    await gateway.start()
+    expect(health.running).toBe(true)
+    expect(health.startedAt).toBeTypeOf('number')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(health.lastInboundAt).toBeTypeOf('number')
+    expect(health.lastPollAt).toBeTypeOf('number')
+    expect(health.consecutivePollErrors).toBe(0)
+    await gateway.dispose()
+    expect(health.running).toBe(false)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('轮询失败 → consecutivePollErrors 递增（poll 循环不停）', async () => {
+    const health: GatewayHealth = {
+      running: false, startedAt: undefined, lastPollAt: undefined, lastInboundAt: undefined,
+      consecutivePollErrors: 0, boundChatCount: 0, outboxChatCount: 0, pendingCount: 0,
+      credential: { hasToken: true }, toolsAvailable: true, workspaceBaseSource: undefined, startFailure: undefined,
+    }
+    const { gateway, dir } = makeHealthGateway(makeHealthClient({ failPoll: true }), health)
+    await gateway.start()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(health.consecutivePollErrors).toBeGreaterThan(0)
+    // 循环仍在（running 仍 true）
+    expect(health.running).toBe(true)
+    await gateway.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('healthSnapshot 实时计数（绑定/outbox/pending）', async () => {
+    const health: GatewayHealth = {
+      running: false, startedAt: undefined, lastPollAt: undefined, lastInboundAt: undefined,
+      consecutivePollErrors: 0, boundChatCount: 0, outboxChatCount: 0, pendingCount: 0,
+      credential: { hasToken: true }, toolsAvailable: true, workspaceBaseSource: undefined, startFailure: undefined,
+    }
+    const harness = makeHarness()
+    const dir = mkdtempSync(path.join(tmpdir(), 'health-snap-'))
+    const statePath = path.join(dir, 'state.json')
+    const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
+    const gateway = new WeixinGateway({
+      client: makeHealthClient({}), store, harness, health,
+      config: {
+        allowedUsers: ['u1'], allowedGroups: [], workspace: '/tmp/ws',
+        maxMessageChars: 3500, permissionMode: 'full', retryDelayMs: 50, emptyPollDelayMs: 10,
+        cdnBase: 'https://novac2c.cdn.weixin.qq.com/c2c', maxMediaBytes: 100 * 1024 * 1024,
+        inboxDir: '', workspaceBaseSource: 'resolved',
+        notifyChatId: '', notifyOnTurnEnd: false,
+      },
+      typing: { getForUser: async () => undefined },
+      logger: { info: () => {}, error: () => {} },
+    })
+    await gateway.processForTest(inbound({ dedupeKey: 'h1', text: '绑定' }))
+    store.setOutbox('u1', ['积压一条'])
+    store.enqueuePending([{ dedupeKey: 'h2', raw: {}, enqueuedAt: new Date().toISOString() }])
+    expect(gateway.healthSnapshot()).toMatchObject({ boundChatCount: 1, outboxChatCount: 1, pendingCount: 1 })
     await gateway.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
