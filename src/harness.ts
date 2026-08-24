@@ -6,12 +6,15 @@
  *   - 模型安装：agentDefaultModel.currentSelection → setup(agentCtx) 内挂 agent/request 钩子
  */
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle as DshAgentHandle, ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 import type { AgentHandle, GatewayHarness, WeixinToolTarget } from './contracts.js'
+import { detectImageMediaType } from './media.js'
 import { registerWeixinSendTool } from './tools.js'
 
 /**
@@ -19,13 +22,47 @@ import { registerWeixinSendTool } from './tools.js'
  * 任何对 @deepseek-ai/* 宿主包的值 import 都会让插件在真实 profile 中加载崩溃
  * （宿主包不在插件可解析的依赖树里，peer optional 也不会被安装）。
  */
-function contentUserMessage(text: string): unknown {
+function contentUserMessage(text: string, imageBlocks: readonly unknown[] = []): unknown {
+  const content = [
+    Object.freeze({ type: 'text', text }),
+    ...imageBlocks.map((block) => Object.freeze(block as object)),
+  ]
   return Object.freeze({
     id: randomUUID() as unknown,
     role: 'user',
-    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    content: Object.freeze(content),
     source: Object.freeze({ kind: 'user' }),
   }) as unknown
+}
+
+/** 宿主 attachments 鸭类型（零值导入：不 from '@deepseek-ai/dsh-attachment'） */
+interface HostAttachmentStore {
+  saveImage(input: { data: Uint8Array; mediaType: string; name?: string }): Promise<unknown>
+}
+
+async function imageBlocksFromPaths(
+  paths: readonly string[] | undefined,
+  attachments: HostAttachmentStore | undefined,
+  log: { error?(message: string): void } | undefined,
+): Promise<unknown[]> {
+  if (paths === undefined || paths.length === 0 || attachments === undefined) return []
+  const blocks: unknown[] = []
+  for (const filePath of paths) {
+    try {
+      const data = await readFile(filePath)
+      const mediaType = detectImageMediaType(data)
+      if (mediaType === undefined) continue
+      const attachment = await attachments.saveImage({
+        data,
+        mediaType,
+        name: path.basename(filePath),
+      })
+      blocks.push({ type: 'image', attachment })
+    } catch (error) {
+      log?.error?.(`[mobile-remote-weixin] 入站图片未能注入视觉块: ${path.basename(filePath)}: ${String(error)}`)
+    }
+  }
+  return blocks
 }
 
 export interface HarnessServices {
@@ -88,8 +125,8 @@ export function createGatewayHarness(services: HarnessServices): GatewayHarness 
     },
   })
 
-  const followup = (agent: Agent, text: string): void => {
-    ;(agent as unknown as { followup(message: unknown): void }).followup(contentUserMessage(text))
+  const followup = (agent: Agent, text: string, imageBlocks: readonly unknown[] = []): void => {
+    ;(agent as unknown as { followup(message: unknown): void }).followup(contentUserMessage(text, imageBlocks))
   }
 
   /**
@@ -101,6 +138,7 @@ export function createGatewayHarness(services: HarnessServices): GatewayHarness 
   const CHANNEL_INSTRUCTIONS = [
     '本会话由微信指挥。',
     '收到的文件保存在工作区并以绝对路径列在消息中。',
+    '收到的图片会作为视觉内容直接注入本轮消息（无需再调 vision 工具即可看见）。',
     '要用电脑文件回复微信时，请在最终回复中独占一行写 [[send-file:相对或绝对路径]]（该指令不会发给微信）。',
   ].join('')
   const setup = (agentCtx: Context, selection: { provider: string; model: string; reasoningEffort?: string }): void => {
@@ -166,10 +204,12 @@ export function createGatewayHarness(services: HarnessServices): GatewayHarness 
       })
       return wrap(handle.agent, async () => { await handle.dispose().catch(() => undefined) })
     },
-    followup(handle, text) {
+    async followup(handle, text, imagePaths) {
       const agent = agents.get(toSessionId(handle.sessionId))
       if (agent === undefined) throw new Error(`会话不在线: ${handle.sessionId}`)
-      followup(agent, text)
+      const attachments = (ctx as unknown as { attachments?: HostAttachmentStore }).attachments
+      const imageBlocks = await imageBlocksFromPaths(imagePaths, attachments, ctx.logger)
+      followup(agent, text, imageBlocks)
     },
     cancel(handle) {
       const agent = agents.get(toSessionId(handle.sessionId))

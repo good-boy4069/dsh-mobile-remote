@@ -215,7 +215,7 @@ export class Pipeline {
         store.recordExecuted(message.dedupeKey, 'chat');
         await store.save();
         const state = await bindings.chat(chatId);
-        harness.followup(state.handle, effectiveText);
+        await harness.followup(state.handle, effectiveText, mediaResult?.paths);
         // typing 指示（ticket 缓存，失效不发）
         await this.deps.typing(chatId, message.userId);
         await this.#maybeSendHelp(chatId);

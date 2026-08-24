@@ -9,7 +9,7 @@ import { Pipeline } from '../src/pipeline.js'
 import { GatewayStateStore, loadGatewayState } from '../src/state.js'
 import type { ILinkClient } from '../src/protocol.js'
 import type {
-  GatewayConfig, InboundMediaResult, MediaHandle, SendFileResult,
+  GatewayConfig, GatewayHarness, InboundMediaResult, MediaHandle, SendFileResult,
 } from '../src/contracts.js'
 import type { InboundMessage, WireItem } from '../src/types.js'
 
@@ -71,6 +71,7 @@ interface HarnessState {
   store: GatewayStateStore
   ac: AbortController
   followups: string[]
+  followupImagePaths: Array<readonly string[] | undefined>
   sent: string[]
   media: FakeMedia
   pollTimes: number[]
@@ -82,12 +83,14 @@ function makePipeline(options: {
   poll?: () => InboundMessage[]
   config?: Partial<GatewayConfig>
   onActivity?: (activity: 'poll-ok' | 'poll-error' | 'inbound') => void
+  followup?: GatewayHarness['followup']
 } = {}): HarnessState {
   const dir = mkdtempSync(path.join(tmpdir(), 'pl-'))
   const statePath = path.join(dir, 'state.json')
   const store = new GatewayStateStore(statePath, loadGatewayState(statePath))
   const ac = new AbortController()
   const followups: string[] = []
+  const followupImagePaths: Array<readonly string[] | undefined> = []
   const sent: string[] = []
   const media = options.media ?? new FakeMedia()
   const pollTimes: number[] = []
@@ -107,7 +110,10 @@ function makePipeline(options: {
       getLiveAgent: () => undefined,
       resumeAgent: async (sessionId: string) => makeHandle(sessionId),
       createAgent: async (input: { sessionId: string; cwd: string }) => makeHandle(input.sessionId),
-      followup: (_handle, text: string) => { followups.push(text) },
+      followup: options.followup ?? ((_handle, text: string, imagePaths?: readonly string[]) => {
+        followups.push(text)
+        followupImagePaths.push(imagePaths)
+      }),
       cancel: () => {},
       onTurnEnd: () => () => {},
       flushAndExtract: async () => ({ text: '', seq: 0 }),
@@ -137,20 +143,36 @@ function makePipeline(options: {
     typing: async () => {},
     ...(options.onActivity === undefined ? {} : { onActivity: options.onActivity }),
   })
-  return { pipeline, store, ac, followups, sent, media, pollTimes, dir }
+  return { pipeline, store, ac, followups, followupImagePaths, sent, media, pollTimes, dir }
 }
 
 describe('媒体消息恰一次（幂等短路修复）', () => {
   it('纯媒体重放：下载只发生一次、文字提示不丢、队列清空', async () => {
     const media = new FakeMedia()
     media.immediate = { paths: ['/ws/a.png'], failures: [] }
-    const { pipeline, followups, store } = makePipeline({ media })
+    const { pipeline, followups, followupImagePaths, store } = makePipeline({ media })
     const msg = inbound({ dedupeKey: 'm1', text: '', items: [IMAGE] })
     await pipeline.processForTest(msg)
     await pipeline.processForTest(msg) // 重放
     expect(media.calls).toEqual(['m1'])
     expect(followups).toEqual(['[收到文件] /ws/a.png（共 1 个）'])
+    expect(followupImagePaths).toEqual([['/ws/a.png']])
     expect(store.state.pendingQueue).toHaveLength(0)
+  })
+
+  it('等待异步 followup 完成后再结束（图片注入不可丢）', async () => {
+    let resolved = false
+    const media = new FakeMedia()
+    media.immediate = { paths: ['/ws/a.png'], failures: [] }
+    const { pipeline } = makePipeline({
+      media,
+      followup: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        resolved = true
+      },
+    })
+    await pipeline.processForTest(inbound({ dedupeKey: 'm-async', text: '', items: [IMAGE] }))
+    expect(resolved).toBe(true)
   })
 
   it('文字+媒体：原文、收到文件、失败标注三者齐全', async () => {
