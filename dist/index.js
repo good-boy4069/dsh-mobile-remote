@@ -18,7 +18,7 @@ import { FileLogger, defaultLogPath } from './file-logger.js';
 import { ILinkClient } from './protocol.js';
 import { DEFAULT_API_BASE } from './types.js';
 export const name = 'mobile-remote-weixin';
-export const inject = ['agents', 'agentDefaultModel', 'webServer', 'sessionQuery'];
+export const inject = ['agents', 'agentDefaultModel', 'webServer', 'sessionQuery', 'attachments'];
 export const Config = z.object({
     tokenEnv: z.string().default('WEIXIN_BOT_TOKEN'),
     apiBase: z.string().default(DEFAULT_API_BASE),

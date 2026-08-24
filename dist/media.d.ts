@@ -18,6 +18,13 @@ export declare function stableInboundFileName(originalName: string, dedupeKey: s
 export declare function dateDirName(now?: Date): string;
 /** 按扩展名路由媒体类型（官方 send-media.js 按 MIME 路由，本项目按扩展名保守判定） */
 export declare function mediaKindOf(fileName: string): 'image' | 'video' | 'file';
+/** DSH ImageBlock 支持的栅格类型（与 @deepseek-ai/dsh-attachment ImageMediaType 对齐） */
+export type DetectedImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+/**
+ * 按文件头魔数识别图片 MIME。微信入站常无扩展名（file-1-<hash>），不能只靠 mediaKindOf。
+ * 非图片或过短字节返回 undefined。
+ */
+export declare function detectImageMediaType(data: Uint8Array): DetectedImageMediaType | undefined;
 export interface DownloadMediaOptions {
     cdnBase: string;
     maxMediaBytes: number;

@@ -64,6 +64,30 @@ export function mediaKindOf(fileName) {
     return 'file';
 }
 /**
+ * 按文件头魔数识别图片 MIME。微信入站常无扩展名（file-1-<hash>），不能只靠 mediaKindOf。
+ * 非图片或过短字节返回 undefined。
+ */
+export function detectImageMediaType(data) {
+    if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)
+        return 'image/jpeg';
+    if (data.length >= 8
+        && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+        && data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a)
+        return 'image/png';
+    if (data.length >= 6) {
+        const header = String.fromCharCode(data[0], data[1], data[2], data[3], data[4], data[5]);
+        if (header === 'GIF87a' || header === 'GIF89a')
+            return 'image/gif';
+    }
+    if (data.length >= 12) {
+        const riff = String.fromCharCode(data[0], data[1], data[2], data[3]);
+        const fourcc = String.fromCharCode(data[8], data[9], data[10], data[11]);
+        if (riff === 'RIFF' && fourcc === 'WEBP')
+            return 'image/webp';
+    }
+    return undefined;
+}
+/**
  * 下载并解密单个媒体 item（官方 pic-decrypt.js 同构 + 本项目增强）：
  *   - URL：media.full_url 优先；4xx/网络错误 → encrypt_query_param 回退重取一次（SDK 只在构造期回退）
  *   - content-length 预检 + 流式累计超限 abort（绝不整段缓冲后判大小）

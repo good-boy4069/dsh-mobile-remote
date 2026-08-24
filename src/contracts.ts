@@ -17,7 +17,7 @@ export interface GatewayHarness {
   getLiveAgent(sessionId: string): AgentHandle | undefined
   resumeAgent(sessionId: string): Promise<AgentHandle>
   createAgent(input: { sessionId: string; cwd: string }): Promise<AgentHandle>
-  followup(handle: AgentHandle, text: string): void
+  followup(handle: AgentHandle, text: string, imagePaths?: readonly string[]): void | Promise<void>
   cancel(handle: AgentHandle): void
   /** 装配层把 session/event 的 turn/end 映射过来：返回该会话最后一条 assistant 文本 */
   onTurnEnd(listener: (agentSessionId: string) => void): () => void

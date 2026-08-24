@@ -11,7 +11,7 @@ import {
   ILinkClient, buildCdnDownloadUrl, buildCdnUploadUrl, decryptAesEcb, encryptAesEcb, parseAesKey,
 } from '../src/protocol.js'
 import {
-  MediaService, dateDirName, downloadMedia, mediaKindOf, processInboundMedia,
+  MediaService, dateDirName, detectImageMediaType, downloadMedia, mediaKindOf, processInboundMedia,
   resolveSendablePath, sanitizeFileName, stableInboundFileName, validateInboxDir,
   type DownloadMediaOptions,
 } from '../src/media.js'
@@ -492,5 +492,22 @@ describe('MediaService.sendFile 端到端（wire 字段逐字断言）', () => {
     expect(result.error).toContain('400')
     expect(result.error).not.toContain('dl-param')
     rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('入站图片魔数识别（视觉注入）', () => {
+  it('识别 jpeg/png/gif/webp，非图片返回 undefined', () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const gif = Buffer.from('GIF89a..............')
+    const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])
+    const pdf = Buffer.from('%PDF-1.4')
+    const empty = Buffer.alloc(0)
+    expect(detectImageMediaType(jpeg)).toBe('image/jpeg')
+    expect(detectImageMediaType(png)).toBe('image/png')
+    expect(detectImageMediaType(gif)).toBe('image/gif')
+    expect(detectImageMediaType(webp)).toBe('image/webp')
+    expect(detectImageMediaType(pdf)).toBeUndefined()
+    expect(detectImageMediaType(empty)).toBeUndefined()
   })
 })

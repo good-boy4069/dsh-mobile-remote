@@ -18,7 +18,7 @@ Compared with other dsh WeChat bridges (`dsh-weixin`, `dsh-chatnode-wechat`, `ds
 2. **Two-way file transfer**: inbound images/files/videos are downloaded, decrypted and saved automatically (stable naming to prevent crash-replay duplicates + plaintext MD5 verification + 100 MB cap); outbound via the `/send` command or a `[[send-file:path]]` line in the model's reply — both share a single allowlist path check (symlink escapes, out-of-root paths and directories are rejected)
 3. **Proactive notifications**: a `weixin_send` model tool (text + file) plus completion notifications for unbound sessions (rule-based dedup against double-send). Expired session tokens (`-14`) return an exact message, the health panel degrades and prompts a re-scan, and re-scanning while running **hot-rotates credentials** without a restart
 4. **Multi-session remote control**: `/sessions` listing + `/switch` with number/title dual semantics; when a session is taken over by another chat, the previous chat is notified — no cross-window output mixing
-5. **Reliability engineering** (rare among peers): an exactly-once processing pipeline (queue + cursor atomically persisted), an at-least-once delivery outbox with crash recovery, a global processing limiter (8) + download semaphore (3) + backpressure throttling, drain re-entrancy mutexes and cursor identity checks, redundant credential persistence; **182 automated tests green**, strict typecheck, and a zero-value-import gate for host packages
+5. **Reliability engineering** (rare among peers): an exactly-once processing pipeline (queue + cursor atomically persisted), an at-least-once delivery outbox with crash recovery, a global processing limiter (8) + download semaphore (3) + backpressure throttling, drain re-entrancy mutexes and cursor identity checks, redundant credential persistence; **187 automated tests**, strict typecheck, and a zero-value-import gate for host packages
 6. **Observability**: a `/health` endpoint (allowlisted fields, no internal identifiers), a three-state status bar on the login page (running / missing credential / stopped + reason), and a `gateway.log` file log (1 MB rotation, 0600)
 7. **Clear security boundaries**: the allowlist is the only usage boundary, the login page is loopback-only, error texts never leak keys or paths, and `weixin_send` file sending is constrained by the same path allowlist as `/send`
 
@@ -58,7 +58,7 @@ The login page shows a gateway status bar (green = running / yellow = missing cr
 
 ## File transfer
 
-- **Inbound**: images/files/videos sent from WeChat are downloaded, decrypted and saved to `<workspace>/.wechat-inbox/<date>/` (name = original + message hash, stable naming prevents crash-replay duplicates; `maxMediaBytes` cap, 100 MiB default). The model sees a `[received file] <absolute path>` hint and can continue with vision tools.
+- **Inbound**: images/files/videos sent from WeChat are downloaded, decrypted and saved to `<workspace>/.wechat-inbox/<date>/` (name = original + message hash, stable naming prevents crash-replay duplicates; `maxMediaBytes` cap, 100 MiB default). Inbound images are also admitted through `ctx.attachments.saveImage` and injected as DSH `ImageBlock`s so a vision model can see the pixels (magic-byte detection, no filename extension required). Non-image files still appear as a `[received file] <absolute path>` hint.
 - **Outbound**: `/send <path>` sends directly; the agent can also put a single `[[send-file:path]]` line in its final reply (the line itself is never shown to the user). Paths must be inside the workspace or the inbox directory (one shared check; symlink escapes and out-of-root paths are rejected).
 - Voice messages stay rejected: not downloaded, not stored.
 
@@ -111,7 +111,7 @@ cordis config keys:
 ## Limitations & not-supported (honest disclosure)
 
 - **No voice recognition**: voice messages always get「无法识别语音消息」(not downloaded/transcribed/stored) — a deliberate design decision
-- **No multimodal pipeline**: images/files are only saved to disk with a path hint for the model; the plugin does not parse content (pair with a vision tool such as `vision_analyze`)
+- **Non-image media is path-only**: files and videos are saved to disk with a `[received file]` path hint; pair with tools if you need the model to open them. Images are injected as DSH `ImageBlock`s (JPEG/PNG/GIF/WebP). Admission failures degrade to the path hint and do not drop the turn.
 - **No scheduled tasks**: no cron-style "do X every day"
 - **No remote approval buttons**: full-permission mode means no human-in-the-loop confirmations and no approve/reject interaction in WeChat; `strict` mode is a reserved escape hatch (approval flow not implemented)
 - **Depends on an undocumented protocol**: iLink may drift and break features; misuse risks a ban

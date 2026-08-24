@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
 export declare const name = "mobile-remote-weixin";
-export declare const inject: readonly ["agents", "agentDefaultModel", "webServer", "sessionQuery"];
+export declare const inject: readonly ["agents", "agentDefaultModel", "webServer", "sessionQuery", "attachments"];
 export interface Config {
     tokenEnv: string;
     apiBase: string;
