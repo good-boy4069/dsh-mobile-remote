@@ -29,7 +29,7 @@ import { ILinkClient } from './protocol.js'
 import { DEFAULT_API_BASE } from './types.js'
 
 export const name = 'mobile-remote-weixin'
-export const inject = ['agents', 'agentDefaultModel', 'webServer', 'sessionQuery'] as const
+export const inject = ['agents', 'agentDefaultModel', 'webServer', 'sessionQuery', 'attachments'] as const
 
 export interface Config {
   tokenEnv: string

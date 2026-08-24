@@ -207,7 +207,13 @@ export function createGatewayHarness(services: HarnessServices): GatewayHarness 
     async followup(handle, text, imagePaths) {
       const agent = agents.get(toSessionId(handle.sessionId))
       if (agent === undefined) throw new Error(`会话不在线: ${handle.sessionId}`)
-      const attachments = (ctx as unknown as { attachments?: HostAttachmentStore }).attachments
+      // Cordis：未列入 inject 时读 ctx.attachments 会直接抛，不能让整轮消息处理失败
+      let attachments: HostAttachmentStore | undefined
+      try {
+        attachments = (ctx as unknown as { attachments?: HostAttachmentStore }).attachments
+      } catch {
+        attachments = undefined
+      }
       const imageBlocks = await imageBlocksFromPaths(imagePaths, attachments, ctx.logger)
       followup(agent, text, imageBlocks)
     },

@@ -11,6 +11,7 @@ function jpegBytes(): Buffer {
 
 function makeHarness(options: {
   attachments?: { saveImage: (input: { data: Uint8Array; mediaType: string; name?: string }) => Promise<unknown> }
+  attachmentsThrow?: boolean
   onFollowup?: (message: unknown) => void
 }) {
   const agent = {
@@ -19,12 +20,19 @@ function makeHarness(options: {
     followup(message: unknown) { options.onFollowup?.(message) },
     cancel() {},
   }
+  const ctx: Record<string, unknown> = {
+    on: () => () => {},
+    logger: { error() {}, info() {} },
+  }
+  if (options.attachmentsThrow === true) {
+    Object.defineProperty(ctx, 'attachments', {
+      get() { throw new Error('cannot get property "attachments" without inject') },
+    })
+  } else if (options.attachments !== undefined) {
+    ctx.attachments = options.attachments
+  }
   const harness = createGatewayHarness({
-    ctx: {
-      on: () => () => {},
-      logger: { error() {}, info() {} },
-      ...(options.attachments === undefined ? {} : { attachments: options.attachments }),
-    } as never,
+    ctx: ctx as never,
     agents: {
       get: () => agent as never,
       create: async () => { throw new Error('unused') },
@@ -91,6 +99,22 @@ describe('入站图片注入 DSH ImageBlock', () => {
       attachments: {
         async saveImage() { throw new Error('too many pixels') },
       },
+      onFollowup: (message) => { messages.push(message) },
+    })
+
+    await harness.followup(handle, '[收到文件] pic.jpg（共 1 个）', [filePath])
+
+    const content = (messages[0] as { content: Array<{ type: string }> }).content
+    expect(content).toEqual([{ type: 'text', text: '[收到文件] pic.jpg（共 1 个）' }])
+  })
+
+  it('Cordis 未 inject attachments 抛错时仍只发文本，不中断会话', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'vis-'))
+    const filePath = path.join(dir, 'pic.jpg')
+    writeFileSync(filePath, jpegBytes())
+    const messages: unknown[] = []
+    const { harness, handle } = makeHarness({
+      attachmentsThrow: true,
       onFollowup: (message) => { messages.push(message) },
     })
 
